@@ -8,7 +8,7 @@
 //!
 //! 1. rasterise the glyph at `px = 0.96 × 20 × scale` into a hi-res box (3 cells wide × 2 cells tall, cell centred in it)
 //!    so overflowing glyphs are not clipped; centre = `(6, 20 × 0.54)` of the cell, `middle` baseline as in Chrome
-//!    (`baseline = centre + (ascent − descent) / 2`, from the primary font's metrics);
+//!    (`baseline = centre + (emAscent − emDescent) / 2`, see `middle_offset`);
 //! 2. box-filter (exact area average) down by `cell_w / 12` horizontally and `cell_h / 20` vertically, at the row's
 //!    vertical sub-pixel phase.
 //!
@@ -106,6 +106,16 @@ fn px_scale(font: &FontRef<'_>, px: f64) -> PxScale {
     PxScale::from((px * f64::from(font.height_unscaled() / upem)) as f32)
 }
 
+/// Chrome's canvas `textBaseline = 'middle'`: the baseline lies `(emAscent − emDescent) / 2` below the requested y, where
+/// the em box is the font's hhea ascent/descent rescaled to one em (`emAscent = px × ascent / (ascent + descent)`), so
+/// the offset is `px × (ascent − descent) / (2 × (ascent + descent))`. Chrome 159 measures 0.2727 em for JetBrains Mono
+/// (hhea 1020/300), i.e. 5.24 px at 19.2 px. It is *not* the `(ascent − descent) / 2` of the raw line box (0.36 em),
+/// which sits ~0.7 device px lower at the widget's 800 px scale.
+fn middle_offset(font: &FontRef<'_>, px: f64) -> f64 {
+    let (asc, desc) = (f64::from(font.ascent_unscaled()), -f64::from(font.descent_unscaled()));
+    px * (asc - desc) / (2.0 * (asc + desc))
+}
+
 fn rasterise(fonts: &Fonts, ch: char, bold: bool, scale: f64) -> Option<HiRes> {
     let (_, face) = fonts.font(ch, bold);
     let face = face?;
@@ -115,13 +125,9 @@ fn rasterise(fonts: &Fonts, ch: char, bold: bool, scale: f64) -> Option<HiRes> {
     let (w, h) = ((3.0 * HI_CELL_W * k) as usize, (2.0 * HI_CELL_H * k) as usize);
     let (bx, by) = (HI_CELL_W * k, HI_CELL_H * k / 2.0);
 
-    // `textBaseline = 'middle'`: the baseline sits (ascent − descent) / 2 below the requested y, using the *primary*
-    // font's metrics even for a fallback glyph (the browser takes the line metrics from the first font in the stack)
-    let primary = fonts
-        .primary
-        .pick(bold)
-        .as_scaled(px_scale(fonts.primary.pick(bold), px));
-    let baseline = by + HI_CELL_H * BASELINE_Y + f64::from(primary.ascent() + primary.descent()) / 2.0;
+    // `textBaseline = 'middle'`: the baseline sits `middle_offset` below the requested y, from the *primary* font's
+    // metrics even for a fallback glyph (the browser takes the line metrics from the first font in the stack)
+    let baseline = by + HI_CELL_H * BASELINE_Y + middle_offset(fonts.primary.pick(bold), px);
 
     let scaled = face.as_scaled(px_scale(face, px));
     let id = face.glyph_id(ch);
@@ -339,6 +345,63 @@ mod tests {
         atlas.get('A', true, 1.0, 1);
         atlas.get('A', false, 1.5, 1);
         assert_eq!(atlas.len(), n + 3, "phase, bold and scale are part of the key");
+    }
+
+    /// Ink centroid (x, y) of a mask in cell pixels (0 = the cell's top-left pixel's edge).
+    fn centroid(m: &Mask) -> (f64, f64) {
+        let (mut sx, mut sy, mut s) = (0.0, 0.0, 0.0);
+        for y in 0..m.h {
+            for x in 0..m.w {
+                let v = f64::from(m.a[(y * m.w + x) as usize]);
+                sx += v * (f64::from(m.ox) + f64::from(x) + 0.5);
+                sy += v * (f64::from(m.oy) + f64::from(y) + 0.5);
+                s += v;
+            }
+        }
+        (sx / s, sy / s)
+    }
+
+    /// Vertical placement pinned to the browser. Reference: Chrome 159 (Linux), canvas 2D, the prototype's exact call
+    /// (`font = "<400|700> 19.2px "JetBrains Mono", …"`, `textAlign = 'center'`, `textBaseline = 'middle'`,
+    /// `fillText(ch, 6, 20 × 0.54)` in a 12 × 20 cell), ink centroid y (alpha-weighted, pixel centres) in hi-res cell px:
+    /// `A` 9.486, `o` 10.546, `H` 8.983, bold `A` 9.595. Scaled by the cell's 25/3 ÷ 20 device px per hi-res px.
+    /// Chrome's `middle` baseline is `(emAscent − emDescent) / 2` of the em box built from the primary font's hhea
+    /// ascent/descent (JetBrains Mono: 1020/300) = 0.2727 em = 5.24 px at 19.2 px, then snapped to a whole canvas pixel;
+    /// the old `(ascent + descent) / 2` = 0.36 em put every glyph ~0.7 device px too low.
+    #[test]
+    fn grid_glyph_vertical_placement_matches_browser() {
+        let mut atlas = Atlas::new(5.0, 25.0 / 3.0);
+        let k = (25.0 / 3.0) / 20.0;
+        for (ch, bold, hi_cy) in [
+            ('A', false, 9.486),
+            ('o', false, 10.546),
+            ('H', false, 8.983),
+            ('A', true, 9.595),
+        ] {
+            let (_, cy) = centroid(atlas.get(ch, bold, 1.0, 0));
+            let want = hi_cy * k;
+            assert!(
+                (cy - want).abs() < 0.15,
+                "{ch:?} bold={bold}: centroid y {cy:.3} device px, browser {want:.3}"
+            );
+        }
+    }
+
+    /// A row at sub-pixel phase `p` starts `p / 3` px lower, so its ink does too (area-averaging is exact).
+    #[test]
+    fn phase_shifts_ink_by_a_third_of_a_pixel() {
+        let mut atlas = Atlas::new(5.0, 25.0 / 3.0);
+        for (ch, bold) in [('A', false), ('o', true), ('H', false), ('#', true)] {
+            let (_, c0) = centroid(atlas.get(ch, bold, 1.0, 0));
+            for p in 1..3u8 {
+                let (_, cp) = centroid(atlas.get(ch, bold, 1.0, p));
+                let want = c0 + f64::from(p) / 3.0;
+                assert!(
+                    (cp - want).abs() < 0.05,
+                    "{ch:?} bold={bold} phase {p}: centroid y {cp:.3}, want {want:.3}"
+                );
+            }
+        }
     }
 
     /// Ink is centred on the cell: the centroid of 'o' sits near the cell centre (2.5, 25/6 + the 0.54 line offset).

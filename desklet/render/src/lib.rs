@@ -24,7 +24,7 @@
 //!
 //! Three full-size buffers: `base` (sky + cell fills of the static grid), `stat` (base + the static glyphs) and `out`
 //! (the picture). Every pixel of each is a pure function of the grids it shows, so "repaint a region" and "repaint
-//! everything" agree bit for bit. The glyph masks are clipped to their cell grown by [`MARGIN_R`] / [`MARGIN_B`] pixels
+//! everything" agree bit for bit. The glyph masks are clipped to their cell grown by [`MARGIN_R`] / [`MARGIN_T`] / [`MARGIN_B`] pixels
 //! (no glyph the engine emits overflows further), which bounds how far a changed cell can disturb its
 //! neighbours.
 //!
@@ -107,10 +107,10 @@ pub struct Damage {
 const BOLD: u32 = 0x100_0000;
 /// Glyph ink is clipped to the cell rectangle grown by this many device pixels on each side (see the module docs).
 /// Measured over every glyph the engine can emit (printable ASCII, `¦°·∞●✦`, both weights, all three row phases):
-/// ink reaches at most 1 px past the cell on the right (`&`) and at the bottom (descenders, `$ , ; @ Q _ g j p q y`),
-/// never past the left or top edge.
+/// ink reaches at most 1 px past the cell on the right (`&`), at the bottom (descenders, `$ , ; @ Q _ g j p q y`) and at
+/// the top (`$ | [ ] { } ( )` and the like, since the glyphs sit on Chrome's `middle` baseline), never past the left edge.
 pub const MARGIN_L: i32 = 0;
-pub const MARGIN_T: i32 = 0;
+pub const MARGIN_T: i32 = 1;
 pub const MARGIN_R: i32 = 1;
 pub const MARGIN_B: i32 = 1;
 /// Damage tiles.
