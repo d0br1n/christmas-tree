@@ -523,6 +523,18 @@ fn painted_engine() -> Engine {
         json!({"messy": 0.8, "tinselWidth": 3, "lightMode": "chase", "snow": 0.25, "tinselColor": "#ff8800", "yaw": 0.7}),
     );
     e.frame(0, None);
+    // hand-placed ornaments (anchored on a cloud sample at messy 0.8) must come back where they were
+    for (kind, col, row) in [
+        (OrnType::Bauble, 80.0, 50.0),
+        (OrnType::Star, 72.0, 62.0),
+        (OrnType::Bell, 90.0, 70.0),
+    ] {
+        let spec = OrnamentSpec {
+            kind,
+            ..Default::default()
+        };
+        e.add_ornament(&spec, col, row).expect("anchor on the tree front");
+    }
     let st = e.begin_strand(StrandKind::Tinsel, "custom", None);
     let sl = e.begin_strand(StrandKind::Lights, "", None);
     for k in 0..20 {
@@ -546,7 +558,10 @@ fn save_load_round_trip() {
     let (mut loaded, warnings) = Engine::load_json(&json).expect("parse");
     assert!(warnings.is_empty(), "a saved file loads without warnings: {warnings:?}");
     assert_eq!(loaded.state(), e.state());
-    assert_eq!(loaded.ornaments(), e.ornaments());
+    for (a, b) in loaded.ornaments().iter().zip(e.ornaments()) {
+        assert_eq!(a, b, "ornament #{} moved on load", b.id);
+    }
+    assert_eq!(loaded.ornaments().len(), e.ornaments().len());
     assert_eq!(loaded.strands().len(), 2);
     for (a, b) in loaded.strands().iter().zip(e.strands()) {
         assert_eq!(
@@ -611,7 +626,10 @@ fn load_accepts_snake_case_state_keys() {
     let (e, w) = Engine::load_json(r#"{"state": {"tinsel_width": 42, "light_mode": "warm"}}"#).unwrap();
     assert_eq!(e.state().tinsel_width, 5);
     assert_eq!(e.state().light_mode, engine::state::LightMode::Warm);
-    assert!(w.iter().any(|m| m.contains("tinselWidth")), "{w:?}");
+    assert!(
+        w.iter().any(|m| m.contains("tinsel_width")),
+        "the key as written: {w:?}"
+    );
 }
 
 /// A save with no ornaments is an undecorated tree; nothing runs autoDecorate.

@@ -94,8 +94,9 @@ impl Engine {
 
     /// Rebuild an engine from parsed JSON, keeping everything that is valid. Settings are applied through the
     /// same validation as [`Engine::set`] (missing ones keep their defaults); ornaments and strands are checked
-    /// one by one. The engine is built at the default settings first and the saved `messy` is applied last through
-    /// `set`, so the cloud, strings and ornament anchors rebuild exactly as they do when the user moves the slider.
+    /// one by one. The engine is built at the default settings first (the background comes from the default cloud,
+    /// as in the original) and the saved `messy` goes through `set` before the ornaments are installed, so the cloud
+    /// and strings rebuild exactly as when the user moves the slider and the saved ornaments keep their positions.
     pub fn load_value(save: Value) -> (Engine, Vec<String>) {
         let mut w = Vec::new();
         let mut e = Engine::new(EngineOptions {
@@ -117,17 +118,19 @@ impl Engine {
             )),
         }
         let messy = load_state(&mut e, root.get("state"), &mut w);
-        let max_id = load_ornaments(&mut e, root.get("ornaments"), &mut w);
-        let max_strand = load_strands(&mut e, root.get("strands"), &mut w);
-        e.core.next_id = counter(root, &["next_id", "nextId"], max_id);
-        e.core.strand_seq = counter(root, &["strand_seq", "strandSeq"], max_strand);
-        // last: rebuilds the cloud / strings and re-seats the ornaments
+        // messy first: it rebuilds the cloud / strings (and would re-seat any ornament already placed). The saved
+        // ornaments then go in verbatim, with the `local` they were saved with: a hand-placed one sits on its cloud
+        // sample, which `reanchor` would move by float noise.
         if let Some(v) = messy {
             e.core.set(StatePatch {
                 messy: Some(v),
                 ..Default::default()
             });
         }
+        let max_id = load_ornaments(&mut e, root.get("ornaments"), &mut w);
+        let max_strand = load_strands(&mut e, root.get("strands"), &mut w);
+        e.core.next_id = counter(root, &["next_id", "nextId"], max_id);
+        e.core.strand_seq = counter(root, &["strand_seq", "strandSeq"], max_strand);
         e.core.dirty = true;
         (e, w)
     }
@@ -190,18 +193,18 @@ fn load_state(e: &mut Engine, state: Option<&Value>, w: &mut Vec<String>) -> Opt
                 Some(m) => {
                     let c = clamp(m, 0.0, 1.0);
                     if c != m {
-                        w.push(format!("state.messy: {m} out of range, clamped to {c}"));
+                        w.push(format!("state.{k}: {m} out of range, clamped to {c}"));
                     }
                     messy = Some(c);
                 }
-                None => w.push(format!("state.messy: {val} is not a number, using the default")),
+                None => w.push(format!("state.{k}: {val} is not a number, using the default")),
             }
             continue;
         }
         let patch: StatePatch = match serde_json::from_value(json!({ key.as_str(): val })) {
             Ok(p) => p,
             Err(_) => {
-                w.push(format!("state.{key}: {val} is not valid, using the default"));
+                w.push(format!("state.{k}: {val} is not valid, using the default"));
                 continue;
             }
         };
@@ -212,7 +215,7 @@ fn load_state(e: &mut Engine, state: Option<&Value>, w: &mut Vec<String>) -> Opt
         if let Some(stored) = stored
             && !same_json(&stored, val)
         {
-            w.push(format!("state.{key}: {val} adjusted to {stored}"));
+            w.push(format!("state.{k}: {val} adjusted to {stored}"));
         }
     }
     messy
