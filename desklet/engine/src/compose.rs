@@ -2,8 +2,8 @@
 //! (`tree_xl.js:531-675`, `:1078-1146`).
 //!
 //! JS stores into typed arrays: `Float32Array` values are narrowed to f32 where the JS stores them and widened
-//! again when read; everything else is f64. Strings, user strands, ornaments and icicles are empty stubs until
-//! their tasks (6-8); the ornament-occlusion hooks are called but do nothing yet.
+//! again when read; everything else is f64. The pre-strung strings and icicles are drawn by [`crate::strings`];
+//! user strands and ornaments are stubs until Tasks 7-8 (the ornament-occlusion hooks are called but do nothing yet).
 
 use std::f64::consts::PI;
 
@@ -499,8 +499,18 @@ impl Core {
         self.dz.fill(-1e9);
         self.dkind.fill(0);
         self.owner.fill(-1);
+        self.bulbs.clear();
+        self.tinsel_cells.clear();
+        self.glint_cells.clear();
         self.render_tree(yaw);
-        // drawStrings / drawUserStrands / drawOrnaments / drawIcicles: Tasks 6-8
+        self.cur_kind = 1;
+        self.draw_strings(yaw);
+        // drawUserStrands / drawOrnaments: Tasks 7-8
+        self.draw_icicles(yaw);
+        // keep only the bulbs and tinsel cells that survived later decorations
+        let (dkind, dz) = (&self.dkind, &self.dz);
+        self.bulbs.retain(|b| dkind[b.i] == 1 && dz[b.i] == b.dep);
+        self.tinsel_cells.retain(|b| dkind[b.i] == 1 && dz[b.i] == b.dep);
         for t in &self.star_tpl {
             self.sch[t.i] = t.ch;
             self.sfg[t.i] = t.fg;
@@ -521,6 +531,22 @@ impl Core {
         if self.dirty || yaw != self.composed_yaw {
             self.compose(yaw);
         }
+    }
+
+    /// `put(x, y, c, col, ly, bold)`: floor and bounds-check, then write glyph, packed colour (+ bold) and, when
+    /// given, the layer. Returns the cell index, or `None` off the grid.
+    pub(crate) fn put(&mut self, x: f64, y: f64, c: u16, col: [f64; 3], ly: Option<u8>, bold: bool) -> Option<usize> {
+        let (x, y) = (x.floor(), y.floor());
+        if x < 0.0 || y < 0.0 || x >= COLS as f64 || y >= ROWS as f64 {
+            return None;
+        }
+        let i = y as usize * COLS + x as usize;
+        self.sch[i] = c;
+        self.sfg[i] = pack(col) | if bold { BOLD } else { 0 };
+        if let Some(ly) = ly {
+            self.layer[i] = ly;
+        }
+        Some(i)
     }
 
     /// The composed static grid (`T.static`).

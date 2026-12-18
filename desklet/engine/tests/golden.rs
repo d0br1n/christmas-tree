@@ -1062,3 +1062,15 @@ fn static_bare_matches_js() {
     });
     assert_eq!(seen, 3, "bare has three static checkpoints (yaw 0, 1.1, 3)");
 }
+
+#[test]
+fn static_strings_matches_js() {
+    // `strings_bare` = the `strings` steps on a tree whose 64 ornaments were cleared (ornaments arrive in Task 7)
+    let mut seen = 0;
+    replay("strings_bare", |core, cp, n| {
+        assert_eq!(cp.what, "static");
+        check_static("strings_bare", &format!("static{n}"), core, cp, Budget::SPEC);
+        seen += 1;
+    });
+    assert_eq!(seen, 18, "strings has 5 widths x 3 colours + 3 toggle checkpoints");
+}

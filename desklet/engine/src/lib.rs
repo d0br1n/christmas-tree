@@ -15,6 +15,7 @@ pub mod consts;
 mod fdlibm_trig;
 pub mod jsmath;
 pub mod state;
+pub mod strings;
 
 use ambient::{Flake, SkyStar};
 use background::{Background, ShadowMap, build_background};
@@ -23,6 +24,7 @@ use compose::{OrnOcclusion, RenderScratch, StarCell, build_star_template};
 use consts::N;
 use jsmath::Rng;
 use state::State;
+use strings::{Bulb, Glint, IcicleDef, StringDef, TinselCell, build_strings};
 
 /// Borrowed view of a composed grid, row-major, `cols` cells per row. `bg` is -1 for "none", otherwise 0xRRGGBB;
 /// `fg` is 0xRRGGBB with bit 24 = bold.
@@ -48,6 +50,15 @@ pub struct Core {
     pub sky_stars: Vec<SkyStar>,
     pub snow: Vec<Flake>,
     pub star_tpl: Vec<StarCell>,
+    /// Pre-strung tinsel / light strings and icicle defs (`strings`, `icicleDefs`); rebuilt with the cloud.
+    pub strings: Vec<StringDef>,
+    pub icicle_defs: Vec<IcicleDef>,
+    /// Cells drawn by the last compose that the frame animates (`bulbs`, `tinselCells`, `glintCells`).
+    pub bulbs: Vec<Bulb>,
+    pub tinsel_cells: Vec<TinselCell>,
+    pub glint_cells: Vec<Glint>,
+    /// `curKind`: the decoration kind `dput` writes (1 = strings; ornaments use others).
+    pub cur_kind: u8,
     // static grid (`sch`, `sfg`, `sbg`, `layer`) and per-view buffers
     pub sch: Vec<u16>,
     pub sfg: Vec<u32>,
@@ -68,8 +79,8 @@ pub struct Core {
 
 impl Core {
     /// `create({seed})` without decorations: the sky stars and snow flakes draw from the shared `rng(seed)`
-    /// stream first, then the background (hill pines) continues it. Ornaments, strings and icicles arrive with
-    /// their tasks, so the Core starts undecorated.
+    /// stream first, then the background (hill pines) continues it. Ornaments arrive with Task 7, so the
+    /// Core starts without them (strings and icicles are built here, as `buildCloud` does).
     pub fn new(seed: u32) -> Core {
         let mut rng = Rng::new(seed as f64);
         let sky_stars = ambient::gen_sky_stars(&mut rng);
@@ -77,6 +88,7 @@ impl Core {
         let state = State::default();
         let (tiers, cloud) = build_cloud(seed, state.messy);
         let (bg, sm) = build_background(&cloud, &mut rng);
+        let (strings, icicle_defs) = build_strings(seed, state.messy, &tiers);
         Core {
             seed,
             state,
@@ -87,6 +99,12 @@ impl Core {
             sky_stars,
             snow,
             star_tpl: build_star_template(),
+            strings,
+            icicle_defs,
+            bulbs: Vec::new(),
+            tinsel_cells: Vec::new(),
+            glint_cells: Vec::new(),
+            cur_kind: 1,
             sch: vec![0; N],
             sfg: vec![0; N],
             sbg: vec![0; N],

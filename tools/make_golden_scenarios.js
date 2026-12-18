@@ -41,6 +41,8 @@ add('bare', {}, [
   steps.push(set({ strung: true, tinsel: false }), cp('static', { yaw: 0.7 }));
   steps.push(set({ tinsel: true, icicles: false }), cp('static', { yaw: 0.7 }));
   add('strings', {}, steps);
+  // the same steps without the 64 auto-placed ornaments: what the Rust Core can match before ornaments exist (Task 7)
+  add('strings_bare', {}, [{ clearOrnaments: true }, ...steps]);
 }
 
 // ---------------------------------------------------------------- default tree

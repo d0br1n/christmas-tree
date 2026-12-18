@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Core;
 use crate::cloud::build_cloud;
+use crate::strings::build_strings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -153,6 +154,8 @@ impl Core {
         }
         if rebuild {
             let (tiers, cloud) = build_cloud(self.seed, self.state.messy);
+            // buildCloud() ends with buildStrings(), which reads the new messy and tiers
+            (self.strings, self.icicle_defs) = build_strings(self.seed, self.state.messy, &tiers);
             self.tiers = tiers;
             self.cloud = cloud;
             // reanchor(): re-seat the ornaments on the new tiers (Task 7; there are none yet)
