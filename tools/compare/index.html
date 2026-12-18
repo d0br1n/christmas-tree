@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Look check: browser prototype vs Rust renderer</title>
+<!-- Serve the repo root (python3 -m http.server --bind 127.0.0.1 <port>) and open /tools/compare/index.html.
+     Run tools/compare/make.sh first: it writes the Rust PNGs the right column shows. -->
+<style>
+  @font-face { font-family: "JetBrains Mono"; font-weight: 400; src: url("../../desklet/render/fonts/JetBrainsMono-Regular.ttf"); }
+  @font-face { font-family: "JetBrains Mono"; font-weight: 700; src: url("../../desklet/render/fonts/JetBrainsMono-Bold.ttf"); }
+  body { margin: 0; padding: 16px; background: #0b0f1c; color: #dfe6f2; font: 14px/1.4 system-ui, sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  p { margin: 0 0 14px; color: #9aa6c2; max-width: 1640px; }
+  .row { display: flex; gap: 24px; align-items: flex-start; }
+  figure { margin: 0; }
+  figcaption { font-weight: 600; margin-bottom: 6px; }
+  figcaption span { font-weight: 400; color: #9aa6c2; }
+  canvas.tree, img.tree { display: block; width: 800px; height: 833px; border-radius: 10px; }
+  canvas.zoom { display: block; image-rendering: pixelated; border-radius: 6px; margin-top: 8px; }
+  .zooms { margin-top: 18px; }
+  .bar { margin-bottom: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  button { font: inherit; color: inherit; background: #1a2140; border: 1px solid #34406b; border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  button.on { background: #34406b; border-color: #7f93d6; }
+  .sep { width: 18px; }
+  #status { color: #9aa6c2; }
+</style>
+</head>
+<body>
+<h1>Same tree, same state, same absolute frame, at the real widget size (800 px wide)</h1>
+<p>Left: the browser prototype (JS engine drawn at 12×20 px cells, shrunk to 800 px). Right: the Rust renderer's PNG
+(<code>tools/compare/out/</code>, made by <code>make.sh</code>). Below each, the same patch magnified 3×.
+View at 100% browser zoom (Ctrl+0).</p>
+<div class="bar" id="bar"></div>
+<div class="row">
+  <figure><figcaption>Browser prototype <span id="capL">(JS engine)</span></figcaption><canvas id="js" class="tree"></canvas></figure>
+  <figure><figcaption>Rust renderer <span id="capR">(render_png)</span></figcaption><img id="rs" class="tree" alt="rust render"></figure>
+</div>
+<div class="row zooms">
+  <figure><figcaption>Browser, 3× close-up</figcaption><canvas id="zjs" class="zoom" width="780" height="540"></canvas></figure>
+  <figure><figcaption>Rust, 3× close-up</figcaption><canvas id="zrs" class="zoom" width="780" height="540"></canvas></figure>
+</div>
+<script src="../../xl/tree_xl.js"></script>
+<script>
+(async function () {
+  const SCENARIOS = [['default', 'Decorated (default)'], ['bare', 'Undecorated (bare)']];
+  const FRAMES = [0, 17, 74, 203];
+  const W = 800, H = 833;                       // the widget size; H keeps the 5:3 cell shape (as render_png)
+  const CX = 270, CY = 300, CWD = 260, CHT = 180, Z = 3;   // close-up crop, in widget pixels
+  let scenarios;
+  const q = new URLSearchParams(location.search);
+  let sc = q.get('sc') || 'default', fi = Number(q.get('f') || 0);
+  const status = document.createElement('span'); status.id = 'status';
+  const bar = document.getElementById('bar');
+  const btns = {};
+  function mk(label, key, fn) { const b = document.createElement('button'); b.textContent = label; b.onclick = fn; bar.appendChild(b); btns[key] = b; return b; }
+  await Promise.all([document.fonts.load('400 16px "JetBrains Mono"'), document.fonts.load('700 16px "JetBrains Mono"')]).catch(() => {});
+  scenarios = (await (await fetch('../golden_scenarios.json')).json()).scenarios;
+  for (const [id, label] of SCENARIOS) mk(label, 's' + id, () => go(id, fi));
+  bar.appendChild(Object.assign(document.createElement('span'), { className: 'sep' }));
+  for (const f of FRAMES) mk('Frame ' + f, 'f' + f, () => go(sc, f));
+  bar.appendChild(status);
+
+  // Replays a golden scenario on a fresh JS engine, exactly like tools/dump_golden.js (and render_png): ops in order,
+  // checkpoints skipped except that a "static" checkpoint's yaw is applied.
+  function replay(name) {
+    const def = scenarios.find((s) => s.name === name);
+    const T = TreeXL.create(Object.assign({ period: 12, fps: 20 }, def.opts));
+    for (const op of def.steps) {
+      const k = Object.keys(op)[0], v = op[k];
+      if (k === 'set') T.set(v);
+      else if (k === 'autoDecorate') T.autoDecorate(v);
+      else if (k === 'clearOrnaments') T.clearOrnaments();
+      else if (k === 'clearStrands') T.clearStrands();
+      else if (k === 'addOrnament') T.addOrnament(v[0], v[1], v[2]);
+      else if (k === 'undoStrand') T.undoStrand();
+      else if (k === 'paint') {
+        const st = T.beginStrand(v.kind, v.color, v.width);
+        for (const [col, row, yaw] of v.path) { T.set({ yaw }); T.frame(0); T.extendStrand(st, col, row); }
+        T.endStrand(st);
+      } else if (k === 'checkpoint') { if (v.what === 'static' && v.yaw != null) T.set({ yaw: v.yaw }); }
+      else throw new Error('unimplemented scenario op ' + k);
+    }
+    return T;
+  }
+
+  const jsCv = document.getElementById('js'), rs = document.getElementById('rs');
+  const zj = document.getElementById('zjs').getContext('2d'), zr = document.getElementById('zrs').getContext('2d');
+  zj.imageSmoothingEnabled = false; zr.imageSmoothingEnabled = false;
+  const shrink = document.createElement('canvas'); shrink.width = W; shrink.height = H;
+  const sh = shrink.getContext('2d'); sh.imageSmoothingQuality = 'high';
+  let gen = 0;
+  async function go(name, f) {
+    sc = name; fi = f; const my = ++gen;
+    for (const k in btns) btns[k].classList.toggle('on', k === 's' + sc || k === 'f' + fi);
+    status.textContent = 'drawing…';
+    // fresh engine and renderer for every view: the Rust side is a fresh replay per PNG too
+    const T = replay(sc);
+    const r = TreeXL.createRenderer(T, jsCv);          // 12 x 20 px cells -> 1920 x 2000, shown at 800 px wide by CSS
+    r.draw(fi);
+    sh.clearRect(0, 0, W, H); sh.drawImage(jsCv, 0, 0, W, H);   // the close-up gets the same shrink the browser applies
+    zj.drawImage(shrink, CX, CY, CWD, CHT, 0, 0, CWD * Z, CHT * Z);
+    const src = 'out/' + sc + '_' + fi + '.png';
+    rs.onload = () => { if (my !== gen) return; zr.drawImage(rs, CX, CY, CWD, CHT, 0, 0, CWD * Z, CHT * Z); status.textContent = sc + ' / frame ' + fi + ' ok'; };
+    rs.onerror = () => { status.textContent = 'missing ' + src + ' (run tools/compare/make.sh)'; };
+    rs.src = src;
+  }
+  go(sc, fi);
+})();
+</script>
+</body>
+</html>

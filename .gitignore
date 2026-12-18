@@ -4,3 +4,4 @@ target/
 scratch/
 .playwright-mcp/
 .superpowers/
+tools/compare/out/
