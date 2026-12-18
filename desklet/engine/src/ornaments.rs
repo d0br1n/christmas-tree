@@ -142,6 +142,18 @@ impl OrnamentSpec {
     }
 }
 
+/// `setOrnament(it, patch)`: the fields the editor changes on a placed ornament (JS `Object.assign`). `rad` is not
+/// recomputed from a new `r`, as in JS.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OrnamentPatch {
+    pub color: Option<String>,
+    pub r: Option<f64>,
+    pub band: Option<bool>,
+    pub stripes: Option<bool>,
+    pub dots: Option<bool>,
+}
+
 /// One cell of an ornament sprite for the editor palette / drag ghost (`previewOrnament`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreviewCell {
@@ -1290,6 +1302,37 @@ impl Core {
             self.ornaments.remove(k);
             self.dirty = true;
         }
+    }
+
+    /// `setOrnament(it, patch)`: apply the patch to the ornament with this id and recompose. False for an unknown id.
+    pub fn set_ornament(&mut self, id: u32, p: OrnamentPatch) -> bool {
+        let Some(it) = self.ornaments.iter_mut().find(|o| o.id == id) else {
+            return false;
+        };
+        if let Some(c) = p.color {
+            it.color = c;
+        }
+        if let Some(r) = p.r {
+            it.r = r;
+        }
+        if let Some(b) = p.band {
+            it.band = b;
+        }
+        if let Some(b) = p.stripes {
+            it.stripes = b;
+        }
+        if let Some(b) = p.dots {
+            it.dots = b;
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// `restoreOrnament(it)`: put a removed ornament back (it keeps its id; the id counter never falls behind it).
+    pub fn restore_ornament(&mut self, it: Ornament) {
+        self.next_id = self.next_id.max(it.id.saturating_add(1));
+        self.ornaments.push(it);
+        self.dirty = true;
     }
 
     /// `clearOrnaments()`.

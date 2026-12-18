@@ -7,10 +7,11 @@ publish = false
 [dependencies]
 libm = "0.2"
 serde = { version = "1", features = ["derive"] }
+# float_roundtrip: golden fixtures and save files carry plain-JSON doubles that must parse correctly rounded;
+# serde_json::Value is also how `Engine::load_json` reads a save leniently, item by item
+serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [dev-dependencies]
-# float_roundtrip: golden fixtures carry plain-JSON doubles that must parse correctly rounded
-serde_json = { version = "1", features = ["float_roundtrip"] }
 flate2 = "1"
 base64 = "0.22"
 png = "0.17"
