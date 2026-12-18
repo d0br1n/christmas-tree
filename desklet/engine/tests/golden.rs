@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use serde_json::Value;
 
-use engine::{color, jsmath};
+use engine::{cloud, color, jsmath};
 
 // ====================================================================================== fixture loader
 
@@ -192,7 +192,7 @@ pub fn diff_grids(got: GridRef, want: GridRef, budget: Budget) -> Diff {
     assert!(got.fg.len() == got.len() && got.bg.len() == got.len(), "got: ch/fg/bg lengths differ");
     assert!(want.fg.len() == want.len() && want.bg.len() == want.len(), "want: ch/fg/bg lengths differ");
     assert_eq!(got.cols, want.cols, "grids have different column counts");
-    assert!(got.cols > 0 && got.len() % got.cols == 0, "grid length {} is not a multiple of cols {}", got.len(), got.cols);
+    assert!(got.cols > 0 && got.len().is_multiple_of(got.cols), "grid length {} is not a multiple of cols {}", got.len(), got.cols);
     for (who, g) in [("got", got), ("want", want)] {
         if let Some(m) = g.decor {
             assert_eq!(m.len(), g.len(), "{who}: decor mask has {} cells but the grid has {}", m.len(), g.len());
@@ -642,4 +642,105 @@ fn helpers_match_js() {
         let covered = seen.contains(&key.as_str()) || key == "tinselRGB";
         assert!(covered, "helpers section {key} is not checked");
     }
+}
+
+// ====================================================================================== cloud_matches_js
+
+const CLOUD_STRIDE: usize = 61;
+
+fn f32_bytes(v: &[f32]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut c = flate2::Crc::new();
+    c.update(bytes);
+    c.sum()
+}
+
+/// The 16 cloud arrays in the fixture's order, as (JS name, element width, first `ns` elements as LE bytes).
+fn cloud_arrays(c: &cloud::Cloud) -> Vec<(&'static str, usize, Vec<u8>)> {
+    let f = |name, v: &Vec<f32>| (name, 4, f32_bytes(&v[..c.ns]));
+    vec![
+        f("CXs", &c.x),
+        f("CYs", &c.y),
+        f("CZs", &c.z),
+        f("CNX", &c.nx),
+        f("CNY", &c.ny),
+        f("CNZ", &c.nz),
+        f("CS", &c.s),
+        f("CH", &c.h),
+        f("CTONE", &c.tone),
+        f("CW", &c.w),
+        f("CPHI", &c.phi),
+        f("CSX", &c.sx),
+        f("CSY", &c.sy),
+        f("CSZ", &c.sz),
+        ("CK", 1, c.k[..c.ns].to_vec()),
+        ("CM", 1, c.m[..c.ns].to_vec()),
+    ]
+}
+
+/// First element index where `got` and `want` differ (compared over their common length, in whole elements).
+fn first_element_diff(got: &[u8], want: &[u8], width: usize) -> Option<usize> {
+    let n = got.len().min(want.len()) / width * width;
+    (0..n / width).find(|&i| got[i * width..(i + 1) * width] != want[i * width..(i + 1) * width])
+}
+
+fn check_cloud(name: &str, messy: f64) {
+    let fix = load(name);
+    let cp = fix.nth("cloud", 0);
+    let d = &cp.data;
+    let (tiers, cloud) = cloud::build_cloud(2026, messy);
+    let mut errors: Vec<String> = Vec::new();
+
+    let want_ns = d["ns"].as_u64().expect("ns") as usize;
+    if cloud.ns != want_ns {
+        errors.push(format!("ns: got {} want {want_ns}", cloud.ns));
+    }
+
+    // tier table: [k, yA, drop, yR, Rr, nB, off] per tier, f64 bits
+    let want_t = cp.f64s("tiers");
+    if tiers.len() * 7 != want_t.len() {
+        errors.push(format!("tier count: got {} want {}", tiers.len(), want_t.len() / 7));
+    }
+    for (i, t) in tiers.iter().enumerate() {
+        let got = [t.k as f64, t.y_a, t.drop, t.y_r, t.rr, t.n_b as f64, t.off];
+        for (j, fname) in ["k", "yA", "drop", "yR", "Rr", "nB", "off"].iter().enumerate() {
+            let want = want_t[i * 7 + j];
+            if got[j].to_bits() != want.to_bits() {
+                errors.push(format!("tier {i}.{fname}: got {:?} ({:#018x}) want {want:?} ({:#018x})", got[j], got[j].to_bits(), want.to_bits()));
+            }
+        }
+    }
+
+    assert_eq!(d["stride"].as_u64(), Some(CLOUD_STRIDE as u64));
+    let prefix_n = d["prefix"].as_u64().expect("prefix") as usize;
+    let b64_of = |group: &str, arr: &str| b64(d[group][arr].as_str().unwrap_or_else(|| panic!("{group}.{arr} missing")));
+    for (arr, width, bytes) in cloud_arrays(&cloud) {
+        let want_crc = d["crc32"][arr].as_u64().unwrap_or_else(|| panic!("crc32.{arr} missing")) as u32;
+        let got_crc = crc32(&bytes);
+        if got_crc == want_crc && cloud.ns == want_ns {
+            continue;
+        }
+        // locate the first mismatch for the failure message: sample (every 61st element) and the stored prefix
+        let sample_want = b64_of("sample", arr);
+        let sample_got: Vec<u8> = (0..cloud.ns.div_ceil(CLOUD_STRIDE))
+            .flat_map(|i| bytes[i * CLOUD_STRIDE * width..(i * CLOUD_STRIDE + 1) * width].to_vec())
+            .collect();
+        let at_sample = first_element_diff(&sample_got, &sample_want, width).map(|i| i * CLOUD_STRIDE);
+        let prefix_want = b64_of("arrays", arr);
+        let at_prefix = first_element_diff(&bytes[..prefix_n.min(cloud.ns) * width], &prefix_want, width);
+        errors.push(format!(
+            "{arr}: crc32 got {got_crc:#010x} want {want_crc:#010x}; first mismatch in prefix: {at_prefix:?}, in stride-61 sample: element {at_sample:?}"
+        ));
+    }
+    assert!(errors.is_empty(), "{name}: {} mismatches\n{}", errors.len(), errors.join("\n"));
+}
+
+#[test]
+fn cloud_matches_js() {
+    check_cloud("cloud_m0", 0.0);
+    check_cloud("cloud_m30", 0.3);
+    check_cloud("cloud_m90", 0.9);
 }
