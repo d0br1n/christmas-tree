@@ -210,8 +210,11 @@ desklet/
   - `tiers`
   - `smap`
   - the background grids (`bch, bfg, bbg, blayer, bzb, bLIT`)
+  - `fns`: the closure-private helpers the `helpers` scenario needs (`hash`, `rng`, `pack`,
+    `unpack`, `tone`, `lum`, `palette`, `tinselBase`, `normHex`, `tinselRGB`)
 
-  It must not change any behaviour.
+  It must not change any behaviour. *Call made during planning:* this is the only edit to the
+  prototype, and it is inert.
 - [ ] **Step 2:** Run `cd xl && node build.js`. Expected: it ends without `FAIL:`. The debug getter
   is inert.
 - [ ] **Step 3:** Write `golden_scenarios.json` with at least these scenarios:
@@ -231,10 +234,20 @@ desklet/
   - `sky`: `skyEvents: true` for each `skyRate`; `schedule` over `[0, 200000)`; frames sampled
     inside a meteor, a shower and an aurora, found from the schedule
   - `ui`: `frame(33, {selected, hover})` and `frame(21, {brush})`
+  - `lightsnow`: frames 0, 17 and 74 for each `lightMode` (6), each `lightColors` (4),
+    `brightness` 0.2 and 1.6, `snow` 0 and 1, and `lights: false`
+  - `bigclock`: production frame indices. The widget uses `unix_ms / 50 ≈ 3.6e10`, where `|0`
+    wraps.
+    - `schedule` over `[3.6e10, 3.6e10 + 200000)`
+    - frames at `3.6e10 + k`, sampled inside a meteor, a shower and an aurora from that schedule
+    - frames at `3.6e10 + 17` with sky off
+
+    Checked during planning: the JS engine gives 334 events in that window, with no NaN.
 - [ ] **Step 4:** Write `dump_golden.js`. It replays each scenario on
   `require('../xl/tree_xl.js').create(opts)` and writes the fixtures.
 - [ ] **Step 5:** Run `node tools/dump_golden.js`. Expected: one `.json.gz` per scenario, total
-  size under 15 MB. Running it twice produces byte-identical files.
+  size under 15 MB. Running it twice produces byte-identical files. Write `node --version` into
+  `golden/NODE_VERSION`.
 - [ ] **Step 6: Commit** `xl/tree_xl.js`, `tools/` and the fixtures:
   `test: golden fixtures dumped from the JS engine`.
 
@@ -281,8 +294,10 @@ desklet/
   the functions are not defined yet.
 - [ ] **Step 3:** Implement `jsmath`, `color` and `consts` as specified above.
 - [ ] **Step 4:** Run the test again. Expected: PASS.
-  - If a `libm` function is not bit-exact on some vectors, record which ones and the maximum ulp
-    error in a comment in `jsmath.rs`.
+  - If a `libm` function is not bit-exact on some vectors, port that function from V8's
+    `src/base/ieee754.cc` (fdlibm) into `jsmath.rs` until it is. Only if that is impossible,
+    record the function and its maximum ulp error in `jsmath.rs`; Tasks 3–10 then use
+    `Budget::SPEC` for affected output.
   - Do not loosen integer checks.
 - [ ] **Step 5: Commit** `feat(engine): JS-semantics math, colours, constants`.
 
@@ -326,10 +341,16 @@ desklet/
   - `struct ShadowMap { data: Vec<f32> }` (640 × 640)
   - `fn build_background(cloud: &Cloud, tiers: &[Tier]) -> (Background, ShadowMap)`. It calls
     `splatTreeShadow(0)` first, as `create()` does at `:1772`.
+  - **The background is built once, at construction, from the default (messy 0.3) cloud.**
+    `create()` (`:1771-1776`) never rebuilds it; a later `messy` change rebuilds only the cloud,
+    and `compose` re-splats the shadow map per yaw (`:573`). So the Rust engine also builds it at
+    defaults, and a loaded save applies its `messy` afterwards through `set()`.
   - `pub fn blur_field(src: &[f32], mask: &[f32], rx: i32, ry: i32) -> Vec<f32>`. Task 5 reuses it.
 
 - [ ] **Step 1:** Write the test `background_matches_js` for `cloud_m30` and `cloud_m90`, comparing
-  every grid with `Budget::EXACT`, and `smap` bitwise.
+  every grid with `Budget::EXACT`, and `smap` bitwise. For `cloud_m90` the engine is created at
+  defaults and then `set({messy: 0.9})`, as the scenario does, so its background equals the
+  default one.
 - [ ] **Step 2:** Run it. Expected: FAIL.
 - [ ] **Step 3:** Implement the port.
 - [ ] **Step 4:** Run it. Expected: PASS, or within `Budget::SPEC` for `fg` with the reason noted
@@ -460,7 +481,8 @@ desklet/
   - The `fg` bit `0x1000000` means bold, as in JS.
 
 - [ ] **Step 1:** Write the tests:
-  - `frames_match_js`: `default` frames, `spin` frames and `ui` frames, all with `skyEvents: false`
+  - `frames_match_js`: `default`, `spin`, `ui` and `lightsnow` frames, and the sky-off
+    `bigclock` frames, all with `skyEvents: false`
   - `ui_never_leaks`: `frame(33)` is identical before and after `frame(33, Some(&ui))`
   - `loop_closes`: `frame(i) == frame(i + 240)` with sky events off
 - [ ] **Step 2:** Run them. Expected: FAIL.
@@ -493,8 +515,8 @@ desklet/
   - Absolute frames are `i64` throughout.
 
 - [ ] **Step 1:** Write the tests:
-  - `sky_frames_match_js`
-  - `sky_schedule_matches_js`
+  - `sky_frames_match_js`: `sky` and `bigclock` frames
+  - `sky_schedule_matches_js`: `sky` and `bigclock` schedules
   - `set_validates_like_js`: inputs `tinselColor: "banana"`, `"#12345"`, `"#A0F"` give
     `#4fc3ff`, `#4fc3ff`, `#aa00ff`; `tinselWidth` 0 and 9 give 1 and 5
   - **Review Focus 4:** `huge_frame_index_is_fine`. `frame(3_000_000_000)` and
@@ -544,8 +566,8 @@ desklet/
   - ornament pop-in sweep: max cells 12, max visibility jump 0.2, at messy 0.3 and 0.8
 
   Then add:
-  - `save_load_round_trip`: auto-decorate, paint the `strands` path, set 5 settings → `save` →
-    JSON → `load` → `frame(17)` is identical
+  - `save_load_round_trip`: auto-decorate, paint the `strands` path, set 5 settings including
+    `messy: 0.8` → `save` → JSON → `load` → `frame(17)` is identical
   - **Review Focus 1:** `load_tolerates_bad_input`. The input JSON has a missing `state.snow`,
     an ornament with `"kind": "unicorn"`, a strand with 1 point and `tinsel_width: 42`.
     - The result has `snow == 0.6` (the default), the unicorn dropped, the 1-point strand dropped
@@ -634,12 +656,15 @@ desklet/
     over 240 frames is < 35 % of the window. If it isn't, report the measured value in the test
     message; it is a budget input for Task 19.
   - `same_input_same_pixels`: two renderers on two engines give identical pixels
+  - `two_renderers_one_engine`: renderer A draws frames 0..20. Renderer B then draws other frames
+    with a `Ui` brush, adds an ornament and changes `snow`. A then draws frame 21, and its pixels
+    equal a fresh renderer's frame 21. This is the desklet resuming after the decorator.
 - [ ] **Step 2:** Run them. Expected: FAIL.
 - [ ] **Step 3:** Implement the renderer.
 - [ ] **Step 4:** Run them. Expected: PASS. Then `render_png default 74 /tmp/x.png` writes a PNG.
 - [ ] **Step 5: Commit** `feat(render): software renderer with dirty cells and damage`.
 
-### Task 14: Look review with the user (gate)
+### Task 14: Early look check with the user (stills)
 
 **Files:**
 - Create: `tools/compare/index.html`. Base it on `scratch/compare.html`, minus the crisp column.
@@ -655,10 +680,10 @@ desklet/
   on 127.0.0.1 and open `tools/compare/index.html` in Firefox.
 - [ ] **Step 2:** Ask the user to compare and sign off the look.
   - Fix any differences they point out in `atlas.rs` / `lib.rs`, rerun, and show it again.
-  - **Do not start Task 15 until the user says the look is right.** Record their sign-off line in
-    the commit message.
+  - This is an early check on stills. The binding sign-off is on the live widget, at the end of
+    Task 15.
 - [ ] **Step 3:** Stop the server you started (by its PID).
-- [ ] **Step 4: Commit** `chore: look review tool; look signed off by user`.
+- [ ] **Step 4: Commit** `chore: look review tool (early still check)`.
 
 ### Task 15: Desklet window, animated
 
@@ -676,16 +701,20 @@ desklet/
   - `DeskletWindow::tick(&self, fi: i64)`: draw, then `queue_draw_area` for each damage rect
   - `DeskletWindow::set_frozen(&self, frozen: bool)`
   - `fn frame_index_now() -> i64 { unix_ms / 50 }`
-  - A `glib::timeout_add_local(Duration::from_millis(50))` timer calls `tick(frame_index_now())`.
-    It skips the draw if the index hasn't changed or the desklet is frozen.
+  - **Timer:** a one-shot `glib::timeout_add_local_once` re-armed each tick to the next 50 ms
+    wall-clock boundary (+1 ms), never a fixed 50 ms repeating timer, which aliases against the
+    clock and skips or repeats frames. Each tick calls `tick(frame_index_now())`. It skips the
+    draw if the index hasn't changed or the desklet is frozen.
   - The `draw` handler paints `Renderer::pixels()` through a Cairo `ImageSurface::create_for_data`
     (no copy per frame if possible).
   - **Rounded corners (spec: "night sky in a rectangle with rounded corners", no transparency).**
     Call `window.shape_combine_region(Some(&region))` with a rounded-rectangle `cairo::Region`
     (radius 10 px, built from per-row spans) once, after realise.
 
-- [ ] **Step 1:** Write the unit test `frame_index_is_wall_clock`: two calls 120 ms apart differ by
-  2 or 3.
+- [ ] **Step 1:** Write the unit tests:
+  - `frame_index_is_wall_clock`: two calls 120 ms apart differ by 2 or 3
+  - `next_tick_delay_hits_boundary`: for `now_ms` = 1000, 1049 and 1050, the delay is 51, 2 and
+    51 ms
 - [ ] **Step 2:** Run `cargo test -p app`. Expected: FAIL.
 - [ ] **Step 3:** Implement `main.rs`:
   - a `gtk::Application` with id `io.github.xmastree.Desklet`
@@ -697,7 +726,12 @@ desklet/
   - Expected: the tree animates on the desktop.
   - Re-run the Task 0 checks (a)–(f) against this window, including `cinnamon --replace` (Review
     Focus 3), and paste the results into the commit message.
-- [ ] **Step 5: Commit** `feat(app): animated desklet window`.
+- [ ] **Step 5: Look sign-off (gate, spec step 2).** Open the prototype in Firefox at 800 px next
+  to the live widget and ask the user to compare them in motion: snow, twinkle, glows, star,
+  spin. Fix what they point out.
+  - **Do not start Task 16 until the user says the look is right.**
+  - Record their sign-off in the commit message.
+- [ ] **Step 6: Commit** `feat(app): animated desklet window; look signed off by user`.
 
 ### Task 16: Desklet input, menu, move, persistence, single instance
 
