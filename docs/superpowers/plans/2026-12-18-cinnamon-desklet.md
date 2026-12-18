@@ -113,7 +113,7 @@ desklet/
     strands.rs               # user strands + brushProfile (Task 8)
     frame.rs                 # frame(): overlays, touched list, glows, sprites (Task 9)
     sky.rs                   # sky events (Task 10)
-    state.rs                 # State, StatePatch, set() validation (Task 10)
+    state.rs                 # State, StatePatch, set() (Task 5), JS validation (Task 10)
     save.rs                  # SaveFile serde (Task 11)
   engine/tests/
     golden.rs                # fixture loader + scenario replay + comparison/budget + diff PNGs
@@ -368,6 +368,12 @@ desklet/
     stubs for now.
 - Modify: `engine/src/lib.rs`: add a crate-internal `struct Core` holding the state, cloud,
   background and grids.
+- Create: `engine/src/state.rs`, with the `State`, enums and `StatePatch` exactly as Task 10's
+  Interfaces block defines them, plus `Core::set(&mut self, p: StatePatch)` with the JS dirty and
+  rebuild semantics (`tree_xl.js:1668-1686`) but **no validation yet**. Task 10 adds validation.
+  - `State` and `StatePatch` use `#[serde(rename_all = "camelCase")]`, so a scenario's
+    `{"set": {...}}` JSON deserializes straight into `StatePatch`. The golden replay harness in
+    `tests/golden.rs` uses this from now on.
 
 **Interfaces:**
 - Produces:
@@ -418,6 +424,9 @@ desklet/
 
 **Interfaces:**
 - Produces, with ids assigned the same way as JS `nextId`:
+  - The `kind` field of `Ornament` and `OrnamentSpec` is serialized as `"type"`
+    (`#[serde(rename = "type")]`), and `OrnType` variants as the JS strings (`bauble`, `bell`, …),
+    so scenario JSON and the save file use the JS names.
   - `#[derive(Serialize, Deserialize, Clone)] struct Ornament { id: u32, kind: OrnType, color: String, r: f64, local: [f64; 3], tier: Option<u8>, phi: f64, s: f64, rad: f64, band: bool, stripes: bool, dots: bool }`
   - `enum OrnType { Bauble, Bell, Star, Flake, Ginger, Cane, Heart, Drum, Pine }`, in this order
   - `struct OrnamentSpec { kind: OrnType, color: Option<String>, r: Option<f64>, band: bool, stripes: bool, dots: bool }`
@@ -507,7 +516,8 @@ desklet/
     - `SkyRate { Rare, Sometimes, Often }`
     - serde names match the JS strings
   - `#[derive(Default)] struct StatePatch`: an `Option<_>` for each field
-  - `Core::set(&mut self, p: StatePatch)` with JS validation:
+  - `State`, the enums, `StatePatch` and the unvalidated `Core::set` already exist from Task 5.
+    This task adds the JS validation to `Core::set`:
     - `tinsel_width` is clamped to 1..=5
     - a bad hex colour is ignored
     - `messy` triggers a cloud rebuild and reanchor
@@ -569,7 +579,7 @@ desklet/
   - `save_load_round_trip`: auto-decorate, paint the `strands` path, set 5 settings including
     `messy: 0.8` → `save` → JSON → `load` → `frame(17)` is identical
   - **Review Focus 1:** `load_tolerates_bad_input`. The input JSON has a missing `state.snow`,
-    an ornament with `"kind": "unicorn"`, a strand with 1 point and `tinsel_width: 42`.
+    an ornament with `"type": "unicorn"`, a strand with 1 point and `tinsel_width: 42`.
     - The result has `snow == 0.6` (the default), the unicorn dropped, the 1-point strand dropped
       and `tinsel_width == 5`.
     - Warnings mention all three.
