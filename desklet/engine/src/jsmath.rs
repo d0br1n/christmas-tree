@@ -101,7 +101,11 @@ pub fn pow(x: f64, y: f64) -> f64 {
     }
     if y == 0.5 {
         // x ** 0.5 == sqrt(x), except for -Infinity; the + 0 turns -0 into +0
-        return if x.is_infinite() { f64::INFINITY } else { (x + 0.0).sqrt() };
+        return if x.is_infinite() {
+            f64::INFINITY
+        } else {
+            (x + 0.0).sqrt()
+        };
     }
     crate::arm_pow::pow::<true>(x, y)
 }
@@ -172,7 +176,11 @@ pub fn mix(a: f64, b: f64, t: f64) -> f64 {
 }
 
 pub fn mix3(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
-    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ]
 }
 
 /// Integer hash to [0, 1). The JS arguments go through `| 0`: callers pass `to_int32(x)` for non-integers.

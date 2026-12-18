@@ -258,7 +258,11 @@ pub fn pow<const FMA: bool>(x: f64, y: f64) -> f64 {
                 // |y| < 2^-65, x^y ~= 1 + y*log(x)
                 return if ix > 1.0f64.to_bits() { 1.0 + y } else { 1.0 - y };
             }
-            return if (ix > 1.0f64.to_bits()) == (topy < 0x800) { f64::INFINITY } else { 0.0 };
+            return if (ix > 1.0f64.to_bits()) == (topy < 0x800) {
+                f64::INFINITY
+            } else {
+                0.0
+            };
         }
         if topx == 0 {
             // normalize subnormal x so exponent becomes negative

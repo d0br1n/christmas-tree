@@ -105,15 +105,22 @@ pub fn build_tiers(seed: u32, messy: f64) -> (Vec<Tier>, Vec<BranchVar>) {
             let d = rg.next();
             let e = rg.next();
             bv.push(BranchVar {
-                len: 0.94
-                    + (a - 0.5) * (0.12 + 0.5 * m)
-                    + if d < 0.1 + 0.35 * m { e * 0.3 * m } else { 0.0 },
+                len: 0.94 + (a - 0.5) * (0.12 + 0.5 * m) + if d < 0.1 + 0.35 * m { e * 0.3 * m } else { 0.0 },
                 droop: 1.0 + (b - 0.5) * (0.5 + 1.8 * m),
                 tone: c,
             });
         }
         flat.extend(bv.iter().cloned());
-        tiers.push(Tier { k, y_a, drop, y_r, rr, n_b, off, bv });
+        tiers.push(Tier {
+            k,
+            y_a,
+            drop,
+            y_r,
+            rr,
+            n_b,
+            off,
+            bv,
+        });
     }
     (tiers, flat)
 }
@@ -258,7 +265,24 @@ pub fn build_cloud(seed: u32, messy: f64) -> (Vec<Tier>, Cloud) {
                 ny /= l;
                 nz /= l;
                 let vl = len_or_1(hypot(&[vx, vy, vz]));
-                c.push_sample(p[0], p[1], p[2], nx, ny, nz, 1, t.k as u8, s, p[3], p[6], p[4], phi, vx / vl, vy / vl, vz / vl);
+                c.push_sample(
+                    p[0],
+                    p[1],
+                    p[2],
+                    nx,
+                    ny,
+                    nz,
+                    1,
+                    t.k as u8,
+                    s,
+                    p[3],
+                    p[6],
+                    p[4],
+                    phi,
+                    vx / vl,
+                    vy / vl,
+                    vz / vl,
+                );
             }
         }
     }
@@ -269,7 +293,24 @@ pub fn build_cloud(seed: u32, messy: f64) -> (Vec<Tier>, Cloud) {
         for pi in 0..64 {
             let phi = pi as f64 / 64.0 * TAU;
             let (cs, sn) = (cos(phi), sin(phi));
-            c.push_sample(rr * cs, y, rr * sn, cs, 0.0, sn, 2, 0, 0.0, 0.0, 0.0, 0.0, phi, 0.0, 1.0, 0.0);
+            c.push_sample(
+                rr * cs,
+                y,
+                rr * sn,
+                cs,
+                0.0,
+                sn,
+                2,
+                0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                phi,
+                0.0,
+                1.0,
+                0.0,
+            );
         }
         y += 0.2;
     }

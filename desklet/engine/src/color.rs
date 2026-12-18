@@ -12,7 +12,11 @@ pub fn pack(c: [f64; 3]) -> u32 {
 
 /// 0xRRGGBB (low 24 bits) -> 0..1 triple.
 pub fn unpack(p: u32) -> [f64; 3] {
-    [((p >> 16) & 255) as f64 / 255.0, ((p >> 8) & 255) as f64 / 255.0, (p & 255) as f64 / 255.0]
+    [
+        ((p >> 16) & 255) as f64 / 255.0,
+        ((p >> 8) & 255) as f64 / 255.0,
+        (p & 255) as f64 / 255.0,
+    ]
 }
 
 /// JS `parseInt(s, 16)` for the strings used here: optional leading whitespace, optional sign, optional `0x`,
@@ -80,7 +84,11 @@ pub const fn hex_const(h: &str) -> [f64; 3] {
 
 /// Soft shoulder above 0.8.
 pub fn tone1(x: f64) -> f64 {
-    if x < 0.8 { js_max(0.0, x) } else { 0.8 + 0.2 * (1.0 - exp(-(x - 0.8) / 0.2)) }
+    if x < 0.8 {
+        js_max(0.0, x)
+    } else {
+        0.8 + 0.2 * (1.0 - exp(-(x - 0.8) / 0.2))
+    }
 }
 
 pub fn tone(c: [f64; 3]) -> [f64; 3] {
@@ -97,8 +105,8 @@ pub fn lum(c: [f64; 3]) -> f64 {
 fn is_js_space(c: char) -> bool {
     matches!(
         c,
-        '\u{9}' | '\u{A}' | '\u{B}' | '\u{C}' | '\u{D}' | '\u{20}' | '\u{A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}'
-            | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
+        '\u{9}' | '\u{A}' | '\u{B}' | '\u{C}' | '\u{D}' | '\u{20}' | '\u{A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
     )
 }
 
@@ -140,7 +148,11 @@ pub fn tinsel_base(h: &str) -> [f64; 3] {
         let l2 = lum(c);
         if l2 < TINSEL_MIN_LUM {
             let a = TINSEL_MIN_LUM - l2;
-            c = [js_min(1.0, c[0] + a), js_min(1.0, c[1] + a), js_min(1.0, c[2] + a * 1.08)];
+            c = [
+                js_min(1.0, c[0] + a),
+                js_min(1.0, c[1] + a),
+                js_min(1.0, c[2] + a * 1.08),
+            ];
         }
     }
     c

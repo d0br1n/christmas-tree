@@ -130,8 +130,22 @@ pub const TEMPLATES: [Template; 8] = [
     },
     Template {
         name: "ginger",
-        rows: &["   ,-.   ", "  (o#o)  ", " ~)\\_/(~ ", "(~##o##~)", "  )#o#(  ", " (~/ \\~) "],
-        roles: &["   aaa   ", "  awfwa  ", " wawwwaw ", "awffrffwa", "  afgfa  ", " awa awa "],
+        rows: &[
+            "   ,-.   ",
+            "  (o#o)  ",
+            " ~)\\_/(~ ",
+            "(~##o##~)",
+            "  )#o#(  ",
+            " (~/ \\~) ",
+        ],
+        roles: &[
+            "   aaa   ",
+            "  awfwa  ",
+            " wawwwaw ",
+            "awffrffwa",
+            "  afgfa  ",
+            " awa awa ",
+        ],
         kind: Some("ginger"),
         cyl: false,
         no_fill: false,
@@ -186,7 +200,9 @@ pub fn template(name: &str) -> Option<&'static Template> {
 }
 
 /// `['bauble'].concat(Object.keys(TEMPLATES))`.
-pub const ORNAMENT_TYPES: [&str; 9] = ["bauble", "bell", "star", "flake", "ginger", "cane", "heart", "drum", "pine"];
+pub const ORNAMENT_TYPES: [&str; 9] = [
+    "bauble", "bell", "star", "flake", "ginger", "cane", "heart", "drum", "pine",
+];
 
 #[cfg(test)]
 mod tests {

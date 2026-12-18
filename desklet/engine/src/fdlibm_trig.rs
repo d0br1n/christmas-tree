@@ -7,7 +7,12 @@
 //! distribute this software is freely granted, provided that this notice is preserved.
 
 // Literal transcription of the C source: keep its constants and loop shapes so it can be diffed against V8.
-#![allow(clippy::excessive_precision, clippy::approx_constant, clippy::needless_range_loop, clippy::explicit_counter_loop)]
+#![allow(
+    clippy::excessive_precision,
+    clippy::approx_constant,
+    clippy::needless_range_loop,
+    clippy::explicit_counter_loop
+)]
 
 const TWO_OVER_PI: [i32; 66] = [
     0xA2F983, 0x6E4E44, 0x1529FC, 0x2757D1, 0xF534DD, 0xC0DB62, 0x95993C, 0x439041, 0xFE5163, 0xABDEBB, 0xC561B7,
