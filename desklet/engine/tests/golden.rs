@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use serde_json::Value;
 
-use engine::{background, cloud, color, jsmath};
+use engine::state::StatePatch;
+use engine::{Core, GridRef as CoreGrid, cloud, color, jsmath};
 
 // ====================================================================================== fixture loader
 
@@ -928,8 +929,8 @@ fn check_background(name: &str) {
 
     // create() builds the background from the default (messy 0.3) cloud; the cloud_m90 scenario then does
     // set({messy: 0.9}), which rebuilds only the cloud. So the expected background is the default one for both.
-    let (tiers, cloud) = cloud::build_cloud(2026, 0.3);
-    let (bgd, sm) = background::build_background(&cloud, &tiers, 2026);
+    let core = Core::new(2026);
+    let (bgd, sm) = (&core.bg, &core.sm);
 
     let mut errors = Vec::new();
     f32_bits_diff("smap", &sm.data, &f32s("smap"), &mut errors);
@@ -953,4 +954,111 @@ fn check_background(name: &str) {
 fn background_matches_js() {
     check_background("cloud_m30");
     check_background("cloud_m90");
+}
+
+// ====================================================================================== scenario replay
+
+/// `tools/golden_scenarios.json`: the scenario list the fixtures were dumped from.
+fn scenarios_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("tools")
+        .join("golden_scenarios.json")
+}
+
+fn scenario(name: &str) -> Value {
+    let path = scenarios_path();
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    let root: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()));
+    root["scenarios"]
+        .as_array()
+        .expect("scenarios array")
+        .iter()
+        .find(|s| s["name"] == name)
+        .unwrap_or_else(|| panic!("no scenario named {name}"))
+        .clone()
+}
+
+/// Replay scenario `name` on a fresh Rust `Core` (`tools/dump_golden.js` header documents the ops) and call
+/// `on_checkpoint(core, checkpoint, n)` for every `checkpoint` op, `n` counting the checkpoints of that scenario
+/// from 0. `checkpoint` carries the fixture's args and data for that op.
+///
+/// The Core starts with no ornaments (auto-decoration arrives with Task 7), so `clearOrnaments` is a no-op and only
+/// scenarios that clear them first can match the JS. An op the Rust engine cannot apply yet panics with
+/// `unimplemented op <name>`. For `static` checkpoints the harness does what the dumper does before reading the
+/// grid: `set({yaw})` when `yaw` is given, then a compose at the current yaw (`ensure(state.yaw)`, which equals
+/// the dumper's `frame(0)` while `spin` is off).
+pub fn replay(name: &str, mut on_checkpoint: impl FnMut(&mut Core, &Checkpoint, usize)) {
+    let sc = scenario(name);
+    let fix = load(name);
+    let opts = &sc["opts"];
+    let seed = opts["seed"].as_u64().map_or(2026, |s| s as u32);
+    let mut core = Core::new(seed);
+    let mut next_cp = 0;
+    for step in sc["steps"].as_array().expect("steps") {
+        let (op, arg) = step
+            .as_object()
+            .and_then(|o| o.iter().next())
+            .expect("an op object has exactly one key");
+        match op.as_str() {
+            "set" => {
+                let patch: StatePatch =
+                    serde_json::from_value(arg.clone()).unwrap_or_else(|e| panic!("{name}: bad set patch {arg}: {e}"));
+                core.set(patch);
+            }
+            "clearOrnaments" => {} // the Core has none yet
+            "checkpoint" => {
+                let cp = &fix.checkpoints[next_cp];
+                assert_eq!(
+                    cp.what, arg["what"],
+                    "{name}: checkpoint #{next_cp} is not what the scenario says"
+                );
+                if cp.what == "static" {
+                    if let Some(yaw) = arg["yaw"].as_f64() {
+                        core.set(StatePatch {
+                            yaw: Some(yaw),
+                            ..Default::default()
+                        });
+                    }
+                    let yaw = core.state.yaw;
+                    core.ensure(yaw);
+                }
+                on_checkpoint(&mut core, cp, next_cp);
+                next_cp += 1;
+            }
+            other => panic!("{name}: unimplemented op {other}"),
+        }
+    }
+    assert_eq!(
+        next_cp,
+        fix.checkpoints.len(),
+        "{name}: not every checkpoint was visited"
+    );
+}
+
+/// Compare the Core's static grid with a `static` checkpoint's `{ch, fg, bg, layer}`.
+fn check_static(name: &str, label: &str, core: &Core, cp: &Checkpoint, budget: Budget) {
+    let CoreGrid { ch, fg, bg, .. } = core.static_grid();
+    let (want_ch, want_fg, want_bg, want_layer) = (cp.u16s("ch"), cp.u32s("fg"), cp.i32s("bg"), cp.u8s("layer"));
+    // layer 7 is the star topper: those cells must match in glyph even under a lenient budget
+    let decor: Vec<bool> = (0..N).map(|i| core.layer[i] == 7 || want_layer[i] == 7).collect();
+    assert_grid(
+        name,
+        label,
+        GridRef::new(ch, fg, bg).with_decor(&decor),
+        GridRef::new(&want_ch, &want_fg, &want_bg),
+        budget,
+    );
+}
+
+#[test]
+fn static_bare_matches_js() {
+    let mut seen = 0;
+    replay("bare", |core, cp, n| {
+        assert_eq!(cp.what, "static");
+        check_static("bare", &format!("static{n}"), core, cp, Budget::SPEC);
+        seen += 1;
+    });
+    assert_eq!(seen, 3, "bare has three static checkpoints (yaw 0, 1.1, 3)");
 }

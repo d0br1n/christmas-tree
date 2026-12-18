@@ -9,7 +9,7 @@
 use std::f64::consts::PI;
 use std::sync::LazyLock;
 
-use crate::cloud::{Cloud, Tier};
+use crate::cloud::Cloud;
 use crate::color::{hex, pack, palette, tone, unpack};
 use crate::consts::{ASP, CA, COLS, CX, LKEY, LRIM, N, ROWS, SA, SNOW_PAL, TAU, YG};
 use crate::jsmath::{
@@ -431,12 +431,7 @@ fn gift_pattern(g: &Gift, gi: f64, face: f64, uv: [f64; 2], l: f64, c: [f64; 3])
     }
 }
 
-fn shade_background(b: &mut Builder, sm: &ShadowMap, tops: &[(f64, f64); 6], seed: u32) {
-    let mut r = Rng::new(seed as f64);
-    // the JS draws from this stream before the background exists: 230 sky stars x 5 and 520 snowflakes x 9
-    for _ in 0..(230 * 5 + 520 * 9) {
-        r.next();
-    }
+fn shade_background(b: &mut Builder, sm: &ShadowMap, tops: &[(f64, f64); 6], r: &mut Rng) {
     let (lkey, lrim) = (*LKEY, *LRIM);
 
     // moon
@@ -804,17 +799,16 @@ fn shade_background(b: &mut Builder, sm: &ShadowMap, tops: &[(f64, f64); 6], see
 /// Build the background once, as `create()` does (`:1771-1776`): shadow map at yaw 0, ground, basket, gifts, then
 /// `shadeBackground`. `cloud` is the default (messy 0.3) cloud: a later `messy` change never rebuilds this.
 ///
-/// `seed` is the engine seed: `shadeBackground` draws the hill pines from the engine's shared `rng(SEED)` stream
-/// after the sky stars and snow have consumed their draws. `_tiers` is accepted for the planned interface; the
-/// background does not read it.
-pub fn build_background(cloud: &Cloud, _tiers: &[Tier], seed: u32) -> (Background, ShadowMap) {
+/// `rng` is the engine's shared `rng(SEED)` stream: `shadeBackground` draws the hill pines from it after the sky
+/// stars and snow flakes (`crate::ambient`) have consumed theirs.
+pub fn build_background(cloud: &Cloud, rng: &mut Rng) -> (Background, ShadowMap) {
     let mut sm = ShadowMap::new();
     sm.splat_tree_shadow(cloud, 0.0);
     let mut b = Builder::new();
     build_ground(&mut b);
     build_basket(&mut b);
     let tops = build_gifts(&mut b);
-    shade_background(&mut b, &sm, &tops, seed);
+    shade_background(&mut b, &sm, &tops, rng);
     (
         Background {
             ch: b.ch,

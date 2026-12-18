@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 libm = "0.2"
+serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 # float_roundtrip: golden fixtures carry plain-JSON doubles that must parse correctly rounded

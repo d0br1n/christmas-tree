@@ -24,6 +24,8 @@ pub static SA: LazyLock<f64> = LazyLock::new(|| sin(TILT));
 pub const YG: f64 = 92.0;
 pub const APEX: f64 = 12.5;
 pub const TAU: f64 = 2.0 * PI;
+/// Loop length in seconds (`opts.period` default); the snow generation reads it.
+pub const PERIOD: f64 = 12.0;
 
 /// Warm key light, upper left front.
 pub static LKEY: LazyLock<[f64; 3]> = LazyLock::new(|| norm3([-0.58, -0.52, 0.63]));
