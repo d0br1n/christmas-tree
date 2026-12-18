@@ -28,7 +28,7 @@ pub mod strings;
 
 pub use frame::{BrushAt, Frame, Glow, Ui};
 pub use ornaments::{OrnType, Ornament, OrnamentPatch, OrnamentSpec, PreviewCell, Sprite};
-pub use save::SaveFile;
+pub use save::{LoadError, SaveFile};
 pub use state::{LightColors, LightMode, SkyRate, State, StatePatch};
 pub use strands::{BrushCell, BrushProfile, Strand, StrandKind};
 

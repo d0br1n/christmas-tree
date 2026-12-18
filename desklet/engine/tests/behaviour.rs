@@ -5,8 +5,8 @@ use std::collections::HashMap;
 
 use engine::strands::StrandKind;
 use engine::{
-    BrushAt, Engine, EngineOptions, Frame, ORN_COLOR_NAMES, ORNAMENT_TYPES, OrnType, OrnamentPatch, OrnamentSpec,
-    SaveFile, StatePatch, Ui,
+    BrushAt, Engine, EngineOptions, Frame, ORN_COLOR_NAMES, ORNAMENT_TYPES, OrnType, Ornament, OrnamentPatch,
+    OrnamentSpec, SaveFile, StatePatch, Ui,
 };
 use serde_json::{Value, json};
 
@@ -461,6 +461,80 @@ fn constants_and_options() {
     assert!(bare.ornaments().is_empty());
 }
 
+type Check = fn(&Ornament) -> bool;
+
+/// Every `OrnamentPatch` field changes the ornament and what is drawn, and leaves the others alone.
+#[test]
+fn ornament_patch_fields() {
+    let mut e = new_engine();
+    e.clear_ornaments();
+    e.frame(0, None);
+    let spec = OrnamentSpec {
+        r: Some(2.5),
+        color: Some("red".into()),
+        ..Default::default()
+    };
+    let id = e.add_ornament(&spec, 80.0, 50.0).expect("anchor on the tree front");
+    let get = |e: &Engine| e.ornaments().iter().find(|o| o.id == id).unwrap().clone();
+    let base = get(&e);
+    assert_eq!((base.r, base.band, base.stripes, base.dots), (2.5, false, false, false));
+    let mut prev = frame_snap(&mut e, 5);
+    let steps: [(OrnamentPatch, Check); 4] = [
+        (
+            OrnamentPatch {
+                r: Some(3.5),
+                ..Default::default()
+            },
+            |o| o.r == 3.5 && !o.band && !o.stripes && !o.dots,
+        ),
+        (
+            OrnamentPatch {
+                band: Some(true),
+                ..Default::default()
+            },
+            |o| o.r == 3.5 && o.band && !o.stripes && !o.dots,
+        ),
+        (
+            OrnamentPatch {
+                stripes: Some(true),
+                ..Default::default()
+            },
+            |o| o.band && o.stripes && !o.dots,
+        ),
+        (
+            OrnamentPatch {
+                dots: Some(true),
+                ..Default::default()
+            },
+            |o| o.band && o.stripes && o.dots,
+        ),
+    ];
+    for (n, (patch, check)) in steps.into_iter().enumerate() {
+        assert!(e.set_ornament(id, patch));
+        let o = get(&e);
+        assert!(check(&o), "step {n}: {o:?}");
+        assert_eq!(
+            (o.id, o.kind, &o.color, o.local),
+            (base.id, base.kind, &base.color, base.local)
+        );
+        let now = frame_snap(&mut e, 5);
+        assert_ne!(now, prev, "step {n} did not redraw");
+        prev = now;
+    }
+    // and back off again
+    assert!(e.set_ornament(
+        id,
+        OrnamentPatch {
+            band: Some(false),
+            stripes: Some(false),
+            dots: Some(false),
+            ..Default::default()
+        }
+    ));
+    let o = get(&e);
+    assert!(!o.band && !o.stripes && !o.dots && o.r == 3.5);
+}
+
 #[test]
 fn ornament_editing() {
     let mut e = new_engine();
@@ -494,8 +568,12 @@ fn ornament_editing() {
         Some(&removed),
         "restore keeps the ornament and its id"
     );
-    let next = e.add_ornament(&spec, 70.0, 60.0);
-    assert!(next.is_none_or(|i| i > id), "restore does not reuse ids");
+    // restore keeps counting ids: a restored ornament with a high id pushes the counter past it
+    let mut far = removed.clone();
+    far.id = 500;
+    e.restore_ornament(far);
+    let next = e.add_ornament(&spec, 70.0, 60.0).expect("anchor on the tree front");
+    assert_eq!(next, 501, "restore does not let a later add reuse ids");
 
     e.clear_ornaments();
     assert!(e.ornaments().is_empty());
@@ -504,12 +582,36 @@ fn ornament_editing() {
     e.auto_decorate(0);
     assert_eq!(e.ornaments().len(), 64, "autoDecorate(0) is 64 like `n || 64`");
 
-    // pick / is_tree read the last compose
-    e.frame(0, None);
-    let o = e.ornaments()[0].clone();
-    let sp = engine::ornaments::ornament_screen(o.kind, o.r, o.local, e.yaw_at(0));
-    assert!(e.is_tree(sp.col, sp.row - 2.0) || e.pick(sp.cx, sp.cy).is_some() || e.ornaments().len() == 64);
-    assert!(!e.is_tree(-1.0, 0.0));
+    // pick / is_tree read the last compose: scan every cell of it
+    let cover = e.coverage(Some(e.yaw_at(0)));
+    let mut picked: HashMap<u32, usize> = HashMap::new();
+    let mut tree_cells = 0;
+    for row in 0..100 {
+        for col in 0..160 {
+            let (c, r) = (col as f64 + 0.5, row as f64 + 0.5);
+            if let Some(id) = e.pick(c, r) {
+                *picked.entry(id).or_default() += 1;
+            }
+            tree_cells += e.is_tree(c, r) as usize;
+        }
+    }
+    let visible: Vec<_> = cover.iter().filter(|c| c.cells > 0).collect();
+    assert!(visible.len() > 10, "most ornaments are visible from the front");
+    for c in &cover {
+        assert_eq!(
+            picked.get(&c.id).copied().unwrap_or(0),
+            c.cells,
+            "pick finds exactly the cells ornament #{} owns",
+            c.id
+        );
+    }
+    assert!(picked.keys().all(|id| e.ornaments().iter().any(|o| o.id == *id)));
+    assert!(tree_cells > 1500, "the tree covers many cells ({tree_cells})");
+    assert!(e.is_tree(80.5, 60.5), "the middle of the tree is foliage");
+    assert!(!e.is_tree(3.5, 3.5), "the sky corner is not");
+    assert!(!e.is_tree(-1.0, 0.0) && !e.is_tree(160.0, 5.0) && !e.is_tree(5.0, 100.0));
+    assert_eq!(e.pick(3.5, 3.5), None, "no ornament in the sky");
+    assert_eq!(e.pick(f64::NAN, 3.0), None);
     assert!(!e.preview_ornament(&OrnamentSpec::default()).is_empty());
 }
 
@@ -649,10 +751,22 @@ fn load_does_not_redecorate() {
 }
 
 #[test]
-fn load_rejects_or_defaults_non_saves() {
-    assert!(Engine::load_json("not json").is_err());
-    let (e, w) = Engine::load_json("[1, 2]").unwrap();
-    assert!(e.ornaments().is_empty() && !w.is_empty());
+fn load_rejects_unreadable_and_repairs_readable() {
+    use engine::save::LoadError;
+    // unreadable: not JSON, or JSON that is not an object -> Err (the app renames the file to `.bad`)
+    assert!(matches!(Engine::load_json("not json"), Err(LoadError::Json(_))));
+    assert!(matches!(Engine::load_json(""), Err(LoadError::Json(_))));
+    for text in ["[1, 2]", "null", "5", "\"x\"", "true", "[]"] {
+        assert!(
+            matches!(Engine::load_json(text), Err(LoadError::NotAnObject)),
+            "{text} is not a save"
+        );
+    }
+    assert!(matches!(Engine::load_value(json!([1])), Err(LoadError::NotAnObject)));
+    assert!(Engine::load_json("[1]").err().unwrap().to_string().contains("object"));
+    // readable: an object, however damaged -> Ok with warnings
+    let (e, w) = Engine::load_json("{}").unwrap();
+    assert!(w.is_empty() && e.ornaments().is_empty());
     let (e, w) = Engine::load_json(r#"{"version": 7, "state": 5, "ornaments": {}, "strands": "x"}"#).unwrap();
     assert_eq!(e.state().snow, 0.6);
     assert!(w.len() >= 4, "{w:?}");
@@ -690,9 +804,8 @@ fn load_validates_each_ornament_and_strand_field() {
     // counters: max(saved, max id + 1)
     let spec = OrnamentSpec::default();
     e.frame(0, None);
-    if let Some(id) = e.add_ornament(&spec, 80.0, 50.0) {
-        assert_eq!(id, 105);
-    }
+    let id = e.add_ornament(&spec, 80.0, 50.0).expect("anchor on the tree front");
+    assert_eq!(id, 105);
     assert_eq!(e.begin_strand(StrandKind::Lights, "", None), 8);
     assert!(w.len() >= 6, "{w:?}");
     e.frame(0, None);

@@ -80,33 +80,85 @@ const MAX_RADIUS: f64 = 1000.0;
 const MAX_STRAND_POINTS: usize = 20_000;
 const BAUBLE_R: (f64, f64) = (0.5, 8.0);
 
+/// Why a save could not be read at all. Anything else wrong with a save is repaired item by item and reported as
+/// a warning instead (see [`Engine::load_json`]).
+#[derive(Debug)]
+pub enum LoadError {
+    /// The text is not valid JSON.
+    Json(serde_json::Error),
+    /// Valid JSON, but the root is not an object (`[1, 2]`, `null`, `5`, `"x"`): not a save file.
+    NotAnObject,
+}
+
+impl std::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LoadError::Json(e) => write!(f, "save file is not valid JSON: {e}"),
+            LoadError::NotAnObject => write!(f, "save file is not a JSON object"),
+        }
+    }
+}
+
+impl std::error::Error for LoadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            LoadError::Json(e) => Some(e),
+            LoadError::NotAnObject => None,
+        }
+    }
+}
+
+impl From<serde_json::Error> for LoadError {
+    fn from(e: serde_json::Error) -> Self {
+        LoadError::Json(e)
+    }
+}
+
 impl Engine {
     /// Rebuild an engine from a typed save. The values still go through the validation of
     /// [`Engine::load_value`] (a hand-built `SaveFile` can hold anything).
     pub fn load(save: SaveFile) -> (Engine, Vec<String>) {
-        Engine::load_value(serde_json::to_value(&save).unwrap_or(Value::Null))
+        // a `SaveFile` always serializes to an object, so the error arm is unreachable
+        let v = serde_json::to_value(&save).unwrap_or(Value::Null);
+        Engine::load_value(v).unwrap_or_else(|e| {
+            (
+                Engine::new(EngineOptions {
+                    ornaments: 0,
+                    ..EngineOptions::default()
+                }),
+                vec![e.to_string()],
+            )
+        })
     }
 
-    /// Rebuild an engine from save-file text. `Err` only when the text is not JSON at all.
-    pub fn load_json(text: &str) -> Result<(Engine, Vec<String>), serde_json::Error> {
-        Ok(Engine::load_value(serde_json::from_str(text)?))
+    /// Rebuild an engine from save-file text.
+    ///
+    /// - `Err(LoadError)`: the file is **unreadable**, i.e. not JSON at all ([`LoadError::Json`]) or JSON whose
+    ///   root is not an object ([`LoadError::NotAnObject`]: `[1, 2]`, `null`, `5`, `"x"`). The app should rename
+    ///   such a file (`tree.json.bad`) and start the default tree.
+    /// - `Ok((engine, warnings))`: the root is an object, so the file is **readable**. Everything valid is kept
+    ///   and every damaged piece (a bad setting, ornament, strand or point, a newer version, a section of the
+    ///   wrong type, ...) is repaired or dropped with one warning each. `{}` is a valid empty save (an
+    ///   undecorated default tree, no warnings).
+    pub fn load_json(text: &str) -> Result<(Engine, Vec<String>), LoadError> {
+        Engine::load_value(serde_json::from_str(text)?)
     }
 
-    /// Rebuild an engine from parsed JSON, keeping everything that is valid. Settings are applied through the
+    /// Rebuild an engine from parsed JSON, keeping everything that is valid; `Err(LoadError::NotAnObject)` for a
+    /// non-object root, as for [`Engine::load_json`]. Settings are applied through the
     /// same validation as [`Engine::set`] (missing ones keep their defaults); ornaments and strands are checked
     /// one by one. The engine is built at the default settings first (the background comes from the default cloud,
     /// as in the original) and the saved `messy` goes through `set` before the ornaments are installed, so the cloud
     /// and strings rebuild exactly as when the user moves the slider and the saved ornaments keep their positions.
-    pub fn load_value(save: Value) -> (Engine, Vec<String>) {
+    pub fn load_value(save: Value) -> Result<(Engine, Vec<String>), LoadError> {
         let mut w = Vec::new();
+        let Some(root) = save.as_object() else {
+            return Err(LoadError::NotAnObject);
+        };
         let mut e = Engine::new(EngineOptions {
             ornaments: 0,
             ..EngineOptions::default()
         });
-        let Some(root) = save.as_object() else {
-            w.push("save file is not a JSON object; starting from the defaults".to_string());
-            return (e, w);
-        };
         match root.get("version") {
             None => {}
             Some(v) if v.as_u64() == Some(SAVE_VERSION as u64) => {}
@@ -132,7 +184,7 @@ impl Engine {
         e.core.next_id = counter(root, &["next_id", "nextId"], max_id);
         e.core.strand_seq = counter(root, &["strand_seq", "strandSeq"], max_strand);
         e.core.dirty = true;
-        (e, w)
+        Ok((e, w))
     }
 }
 
