@@ -10,7 +10,7 @@ use crate::cloud::{NT, Tier, tier_p};
 use crate::color::{hex, hex_const, norm_hex, tinsel_base, tone};
 use crate::consts::{ASP, CA, COLS, CX, ROWS, SA, TAU};
 use crate::jsmath::{Rng, clamp, cos, hash, hypot, js_max, js_min, js_round, mix3, pow, sin, to_int32};
-use crate::state::State;
+use crate::state::{LightColors, LightMode, State};
 use std::f64::consts::PI;
 
 /// Blink pattern of a light string (the `patterns` list in `buildStrings`).
@@ -297,7 +297,7 @@ pub fn trace_curve(
 }
 
 /// `TW_LAYERS[width]` for width 2..=5: `[row offset, probability]` pairs.
-const TW_LAYERS: [&[(i32, f64)]; 4] = [
+pub(crate) const TW_LAYERS: [&[(i32, f64)]; 4] = [
     &[(1, 1.0), (-1, 0.5), (2, 0.45)],
     &[(1, 1.0), (2, 0.85), (-1, 0.8), (3, 0.35)],
     &[(1, 1.0), (2, 0.95), (3, 0.7), (-1, 0.95), (-2, 0.35)],
@@ -305,7 +305,7 @@ const TW_LAYERS: [&[(i32, f64)]; 4] = [
 ];
 
 /// `TW_GLYPHS[d]`: fringe glyph sets by row offset (`3` is shared by every offset >= 3, `-2` by <= -2).
-fn tw_glyphs(d: i32) -> &'static [u8] {
+pub(crate) fn tw_glyphs(d: i32) -> &'static [u8] {
     match d {
         1 => b"|!|;",
         2 => b"|:!'",
@@ -340,7 +340,7 @@ fn tinsel_preset(name: &str) -> Option<[f64; 3]> {
 }
 
 /// `tinselSpec(color)`: a preset name, the custom colour, or a normalised hex string (default `gold`).
-fn tinsel_spec(color: &str, state: &State) -> String {
+pub(crate) fn tinsel_spec(color: &str, state: &State) -> String {
     if color == "custom" {
         return state.tinsel_color.clone();
     }
@@ -354,6 +354,34 @@ fn tinsel_spec(color: &str, state: &State) -> String {
 pub fn tinsel_rgb(color: &str, state: &State) -> [f64; 3] {
     let sp = tinsel_spec(color, state);
     tinsel_preset(&sp).unwrap_or_else(|| tinsel_base(&sp))
+}
+
+/// `bulbColor(b)`: the colour of light `idx` on string `sid` with blink `pattern` under the current light settings.
+pub fn bulb_color(state: &State, idx: usize, sid: i32, pattern: Pattern) -> [f64; 3] {
+    match state.light_colors {
+        LightColors::Warm => WARM,
+        LightColors::Ice => {
+            if idx.is_multiple_of(3) {
+                [1.0, 1.0, 1.0]
+            } else {
+                hex("#8fd3ff")
+            }
+        }
+        LightColors::Gold => {
+            if idx % 2 == 1 {
+                hex("#ffc94a")
+            } else {
+                hex("#ffe9b0")
+            }
+        }
+        LightColors::Multi => {
+            if pattern == Pattern::Warm && state.light_mode == LightMode::Mixed {
+                WARM
+            } else {
+                BULB_COLS[(idx as i64 + sid as i64).rem_euclid(BULB_COLS.len() as i64) as usize]
+            }
+        }
+    }
 }
 
 impl Core {

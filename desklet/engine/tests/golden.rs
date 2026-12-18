@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use engine::ornaments::{OrnamentSpec, Sprite};
 use engine::state::StatePatch;
+use engine::strands::StrandKind;
 use engine::{Core, GridRef as CoreGrid, cloud, color, jsmath};
 
 // ====================================================================================== fixture loader
@@ -991,6 +992,12 @@ fn scenario(name: &str) -> Value {
 /// grid: `set({yaw})` when `yaw` is given, then a compose at the current yaw (`ensure(state.yaw)`, which equals
 /// the dumper's `frame(0)` while `spin` is off).
 ///
+/// `paint` replays `beginStrand; for each point: set({yaw}); frame(0); extendStrand; endStrand`. The ported engine
+/// has no `frame()` until Task 9; with `spin` off (true in every paint scenario) `frame(0)` composes at
+/// `state.yaw`, so the harness does `set({yaw})` + `ensure(state.yaw)` before each `extendStrand`. A scenario
+/// that painted with `spin` on would panic here rather than silently diverge. `undoStrand` / `clearStrands` map
+/// directly.
+///
 /// `skip` lists checkpoint kinds this test does not check yet (e.g. `"frame"` until the frame port exists); a
 /// skipped checkpoint is still consumed (its op side effects are not replayed) and the callback is not called.
 /// Returns how many checkpoints were skipped so the test can assert the number, keeping every skip visible.
@@ -1027,6 +1034,30 @@ pub fn replay(name: &str, skip: &[&str], mut on_checkpoint: impl FnMut(&mut Core
                 let spec: OrnamentSpec = serde_json::from_value(arg[0].clone())
                     .unwrap_or_else(|e| panic!("{name}: bad ornament spec {}: {e}", arg[0]));
                 core.add_ornament(&spec, arg[1].as_f64().expect("col"), arg[2].as_f64().expect("row"));
+            }
+            "clearStrands" => core.clear_strands(),
+            "undoStrand" => core.undo_strand(),
+            "paint" => {
+                assert!(!core.state.spin, "{name}: paint with spin on needs the frame port");
+                let kind = match arg["kind"].as_str() {
+                    Some("lights") => StrandKind::Lights,
+                    _ => StrandKind::Tinsel,
+                };
+                // absent / null colour and width: the JS defaults
+                let color = arg["color"].as_str().unwrap_or("");
+                let width = arg["width"].as_u64().map(|w| w as u8);
+                let id = core.begin_strand(kind, color, width);
+                for pt in arg["path"].as_array().expect("paint path") {
+                    let yaw = pt[2].as_f64().expect("yaw");
+                    core.set(StatePatch {
+                        yaw: Some(yaw),
+                        ..Default::default()
+                    });
+                    let yaw = core.state.yaw;
+                    core.ensure(yaw);
+                    core.extend_strand(id, pt[0].as_f64().expect("col"), pt[1].as_f64().expect("row"));
+                }
+                core.end_strand(id);
             }
             "checkpoint" => {
                 let cp = &fix.checkpoints[next_cp];
@@ -1246,4 +1277,125 @@ fn seed7_matches_js() {
     // seed 7 with 20 ornaments: also proves the shared-RNG pine stream at a non-default seed
     let (seen, skipped) = run_ornament_scenario("seed7", &["frame"]);
     assert_eq!((seen["static"], skipped), (2, 2));
+}
+
+// ---------------------------------------------------------------------------------------- strands
+
+/// Compare `Core::brush_profile` with a `brush` checkpoint (`brushProfile(kind, color, width)`).
+fn check_brush(core: &Core, cp: &Checkpoint, n: usize) {
+    let label = format!("brush{n}");
+    let kind = match cp.args["kind"].as_str() {
+        Some("lights") => StrandKind::Lights,
+        Some("tinsel") => StrandKind::Tinsel,
+        other => panic!("{label}: kind {other:?}"),
+    };
+    let color = cp.args["color"].as_str().unwrap_or("");
+    let width = cp.args["width"].as_u64().map_or(0, |w| w as u8);
+    let got = core.brush_profile(kind, color, width);
+    let want = &cp.data;
+    let what = format!("{label} ({})", cp.args);
+    assert_eq!(
+        want["kind"],
+        if kind == StrandKind::Lights { "lights" } else { "tinsel" }
+    );
+    let want_cells = want["cells"].as_array().expect("cells");
+    assert_eq!(got.cells.len(), want_cells.len(), "{what}: cell count");
+    for (k, (g, w)) in got.cells.iter().zip(want_cells).enumerate() {
+        assert_eq!(
+            (g.dx as i64, g.dy as i64, g.ch.to_string(), g.color as i64, g.bold),
+            (
+                w["dx"].as_i64().unwrap(),
+                w["dy"].as_i64().unwrap(),
+                w["ch"].as_str().unwrap().to_string(),
+                w["color"].as_i64().unwrap(),
+                w["bold"].as_bool().unwrap()
+            ),
+            "{what}: cell {k}"
+        );
+    }
+    assert_eq!(
+        (got.rows as i64, got.cols as i64, got.top as i64),
+        (
+            want["rows"].as_i64().unwrap(),
+            want["cols"].as_i64().unwrap(),
+            want["top"].as_i64().unwrap()
+        ),
+        "{what}: rows / cols / top"
+    );
+    match kind {
+        StrandKind::Lights => {
+            let glow: Vec<u64> = want["glow"]
+                .as_array()
+                .expect("glow")
+                .iter()
+                .map(|v| v.as_u64().unwrap())
+                .collect();
+            let g = got.glow.expect("lights brush has a glow");
+            assert_eq!(g.map(u64::from).to_vec(), glow, "{what}: glow");
+        }
+        StrandKind::Tinsel => {
+            assert!(
+                got.glow.is_none() && want.get("glow").is_none(),
+                "{what}: tinsel has no glow"
+            );
+            assert_eq!(got.width as u64, want["width"].as_u64().unwrap(), "{what}: width");
+        }
+    }
+}
+
+#[test]
+fn strands_static_matches_js() {
+    // static grids only: the frame checkpoints wait for Task 9, the brush ones have their own test
+    let mut seen = 0;
+    let skipped = replay("strands", &["frame", "brush"], |core, cp, n| {
+        assert_eq!(cp.what, "static");
+        check_static("strands", &format!("static{n}"), core, cp, Budget::EXACT);
+        seen += 1;
+    });
+    assert_eq!(seen, 4, "strands has four static checkpoints");
+    assert_eq!(skipped, 10 + 60, "10 frame checkpoints (Task 9) + 60 brush checkpoints");
+}
+
+#[test]
+fn brush_profile_matches_js() {
+    let mut seen = 0;
+    let skipped = replay("strands", &["static", "frame"], |core, cp, n| {
+        assert_eq!(cp.what, "brush");
+        check_brush(core, cp, n);
+        seen += 1;
+    });
+    assert_eq!(seen, 60, "2 lights + 58 tinsel brush checkpoints");
+    assert_eq!(skipped, 4 + 10);
+}
+
+#[test]
+fn strand_with_one_point_is_dropped() {
+    let mut core = Core::with_ornaments(2026, 0);
+    core.ensure(0.0);
+    // the foliage under the middle of the tree
+    let (col, row) = (80.0, 50.0);
+    let id = core.begin_strand(StrandKind::Tinsel, "silver", None);
+    assert!(core.extend_strand(id, col, row));
+    assert!(
+        !core.extend_strand(id, col, row),
+        "the same cell is under the 1.2 minimum distance"
+    );
+    assert_eq!(core.strands.len(), 1);
+    core.end_strand(id);
+    assert!(core.strands.is_empty(), "a one-point strand is dropped by endStrand");
+    // two points survive, undo and clear remove them
+    let id = core.begin_strand(StrandKind::Lights, "", Some(9));
+    assert_eq!(id, 2, "ids come from the shared counter");
+    assert!(core.extend_strand(id, col, row));
+    assert!(core.extend_strand(id, col, row + 6.0));
+    core.end_strand(id);
+    assert_eq!(core.strands.len(), 1);
+    assert_eq!((core.strands[0].width, core.strands[0].color.as_str()), (5, "gold"));
+    core.undo_strand();
+    assert!(core.strands.is_empty());
+    let a = core.begin_strand(StrandKind::Tinsel, "red", Some(2));
+    core.end_strand(a);
+    core.begin_strand(StrandKind::Tinsel, "red", Some(2));
+    core.clear_strands();
+    assert!(core.strands.is_empty());
 }

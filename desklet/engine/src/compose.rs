@@ -3,7 +3,7 @@
 //!
 //! JS stores into typed arrays: `Float32Array` values are narrowed to f32 where the JS stores them and widened
 //! again when read; everything else is f64. The pre-strung strings and icicles are drawn by [`crate::strings`];
-//! user strands are a stub until Task 8; ornaments are drawn by [`crate::ornaments`].
+//! user strands are drawn by [`crate::strands`]; ornaments are drawn by [`crate::ornaments`].
 
 use std::f64::consts::PI;
 
@@ -497,7 +497,7 @@ impl Core {
         }
     }
 
-    /// `compose(yaw)`: base layers, tree, strings, ornaments, icicles, the star topper; bumps `version`. (User strands: Task 8.)
+    /// `compose(yaw)`: base layers, tree, strings, user strands, ornaments, icicles, the star topper; bumps `version`.
     pub fn compose(&mut self, yaw: f64) {
         self.sch.copy_from_slice(&self.bg.ch);
         self.sfg.copy_from_slice(&self.bg.fg);
@@ -515,7 +515,7 @@ impl Core {
         self.render_tree(yaw);
         self.cur_kind = 1;
         self.draw_strings(yaw);
-        // drawUserStrands: Task 8
+        self.draw_user_strands(yaw);
         self.draw_ornaments(yaw);
         self.draw_icicles(yaw);
         // keep only the bulbs and tinsel cells that survived later decorations

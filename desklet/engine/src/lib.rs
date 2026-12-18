@@ -16,6 +16,7 @@ mod fdlibm_trig;
 pub mod jsmath;
 pub mod ornaments;
 pub mod state;
+pub mod strands;
 pub mod strings;
 
 use ambient::{Flake, SkyStar};
@@ -28,6 +29,7 @@ use consts::N;
 use jsmath::Rng;
 use ornaments::{OrnOcclusion, Ornament, Sprite};
 use state::State;
+use strands::Strand;
 use strings::{Bulb, Glint, IcicleDef, StringDef, TinselCell, build_strings};
 
 /// Borrowed view of a composed grid, row-major, `cols` cells per row. `bg` is -1 for "none", otherwise 0xRRGGBB;
@@ -67,6 +69,9 @@ pub struct Core {
     /// Per compose: the outline of every drawn ornament by id (`ornBox`) and its visibility (`ornVis`).
     pub orn_box: HashMap<i32, Sprite>,
     pub orn_vis: HashMap<u32, f64>,
+    /// The painted strands (`userStrands`) and the id the next one gets (`strandSeq`, starts at 1).
+    pub strands: Vec<Strand>,
+    pub strand_seq: u32,
     /// `curKind`: the decoration kind `dput` writes (1 = strings; ornaments use others).
     pub cur_kind: u8,
     // static grid (`sch`, `sfg`, `sbg`, `layer`) and per-view buffers
@@ -123,6 +128,8 @@ impl Core {
             next_id: 1,
             orn_box: HashMap::new(),
             orn_vis: HashMap::new(),
+            strands: Vec::new(),
+            strand_seq: 1,
             cur_kind: 1,
             sch: vec![0; N],
             sfg: vec![0; N],
