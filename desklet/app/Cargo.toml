@@ -1,0 +1,17 @@
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "xmas-tree"
+path = "src/main.rs"
+
+[dependencies]
+engine = { path = "../engine" }
+render = { path = "../render" }
+# gtk-rs: MIT
+gtk = "0.18"
+glib = "0.18"
+cairo-rs = "0.18"

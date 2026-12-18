@@ -1,0 +1,245 @@
+//! The desklet window: a borderless 800 x 833 GTK3 window that shows the Rust renderer's picture.
+//!
+//! Window recipe from `docs/superpowers/specs/2026-12-18-window-spike-results.md` (type hint `Desktop`, so Muffin keeps
+//! it below everything, out of the taskbar and alt-tab, on every workspace, and it survives Show Desktop).
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use engine::Engine;
+use gtk::gdk;
+use gtk::prelude::*;
+use render::Renderer;
+
+/// Window size in pixels (the renderer needs a multiple of 160 wide: 5 px cells).
+pub const WIN_W: u32 = 800;
+pub const WIN_H: u32 = 833;
+/// Radius of the rounded window corners.
+const CORNER_RADIUS: i32 = 10;
+/// Animation frame length, and the number of damage rects above which one whole-window redraw is cheaper.
+pub const FRAME_MS: u64 = 50;
+const MAX_DAMAGE_RECTS: usize = 48;
+
+/// The animation frame index of a wall-clock time in unix milliseconds.
+pub fn frame_index_at(unix_ms: u64) -> i64 {
+    (unix_ms / FRAME_MS) as i64
+}
+
+fn unix_ms_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// `unix_ms / 50`: every instance of the widget, and every restart, shows the same frame at the same moment.
+pub fn frame_index_now() -> i64 {
+    frame_index_at(unix_ms_now())
+}
+
+/// Milliseconds from `now_ms` to 1 ms past the next 50 ms wall-clock boundary (a boundary instant itself waits for
+/// the following one, so a timer that fires early never repeats a frame).
+pub fn next_tick_delay_ms(now_ms: u64) -> u64 {
+    FRAME_MS - now_ms % FRAME_MS + 1
+}
+
+/// How many pixels row `y` of a `h` px tall window loses on each side to a corner of radius `radius`.
+pub fn corner_inset(y: i32, h: i32, radius: i32) -> i32 {
+    let edge = y.min(h - 1 - y);
+    if edge >= radius {
+        return 0;
+    }
+    let dy = f64::from(radius - edge) - 0.5;
+    let r = f64::from(radius);
+    (r - (r * r - dy * dy).sqrt()).ceil() as i32
+}
+
+/// The rounded-rectangle window shape, built from one span per corner row.
+fn rounded_region(w: i32, h: i32, radius: i32) -> cairo::Region {
+    let region = cairo::Region::create();
+    let mut y = 0;
+    while y < h {
+        let inset = corner_inset(y, h, radius);
+        // runs of rows with the same inset become one rectangle
+        let mut y2 = y + 1;
+        while y2 < h && corner_inset(y2, h, radius) == inset {
+            y2 += 1;
+        }
+        // Region::union_rectangle only fails on allocation failure
+        let _ = region.union_rectangle(&cairo::RectangleInt::new(inset, y, w - 2 * inset, y2 - y));
+        y = y2;
+    }
+    region
+}
+
+#[derive(Clone)]
+pub struct DeskletWindow {
+    window: gtk::ApplicationWindow,
+    area: gtk::DrawingArea,
+    engine: Rc<RefCell<Engine>>,
+    renderer: Rc<RefCell<Renderer>>,
+    last_fi: Rc<Cell<Option<i64>>>,
+    frozen: Rc<Cell<bool>>,
+}
+
+impl DeskletWindow {
+    /// Build and show the window. `on_double_click` is called for a double click on it (opens the decorator).
+    pub fn new(
+        app: &gtk::Application,
+        engine: Rc<RefCell<Engine>>,
+        renderer: Rc<RefCell<Renderer>>,
+        on_double_click: Rc<dyn Fn()>,
+    ) -> DeskletWindow {
+        let window = gtk::ApplicationWindow::new(app);
+        window.set_title("Christmas tree");
+        window.set_decorated(false);
+        window.set_resizable(false);
+        window.set_default_size(WIN_W as i32, WIN_H as i32);
+        window.set_type_hint(gdk::WindowTypeHint::Desktop);
+        window.set_skip_taskbar_hint(true);
+        window.set_skip_pager_hint(true);
+        window.stick();
+        window.set_keep_below(true);
+        window.move_(200, 100);
+        // NB: no set_app_paintable(): it makes GTK skip the CSS background and the window renders black.
+        window.add_events(
+            gdk::EventMask::BUTTON_PRESS_MASK
+                | gdk::EventMask::BUTTON_RELEASE_MASK
+                | gdk::EventMask::POINTER_MOTION_MASK
+                | gdk::EventMask::BUTTON1_MOTION_MASK,
+        );
+
+        let area = gtk::DrawingArea::new();
+        area.set_size_request(WIN_W as i32, WIN_H as i32);
+        window.add(&area);
+
+        let desklet = DeskletWindow {
+            window,
+            area,
+            engine,
+            renderer,
+            last_fi: Rc::new(Cell::new(None)),
+            frozen: Rc::new(Cell::new(false)),
+        };
+
+        {
+            let renderer = desklet.renderer.clone();
+            desklet.area.connect_draw(move |_, cr| {
+                paint_pixels(&renderer.borrow(), cr);
+                glib::Propagation::Stop
+            });
+        }
+        desklet.window.connect_button_press_event(move |_, ev| {
+            if ev.event_type() == gdk::EventType::DoubleButtonPress && ev.button() == 1 {
+                on_double_click();
+            }
+            glib::Propagation::Proceed
+        });
+        desklet.window.connect_realize(|w| {
+            w.shape_combine_region(Some(&rounded_region(WIN_W as i32, WIN_H as i32, CORNER_RADIUS)));
+        });
+
+        // the first frame is drawn before the window is shown, so it never appears black
+        desklet.tick(frame_index_now());
+        desklet.window.show_all();
+        desklet.schedule();
+        desklet
+    }
+
+    /// Draw frame `fi` and ask GTK to repaint what changed. Does nothing while frozen or when `fi` was drawn already.
+    pub fn tick(&self, fi: i64) {
+        if self.frozen.get() || self.last_fi.get() == Some(fi) {
+            return;
+        }
+        self.last_fi.set(Some(fi));
+        let damage = self
+            .renderer
+            .borrow_mut()
+            .draw(&mut self.engine.borrow_mut(), fi, None, &[]);
+        if damage.rects.len() > MAX_DAMAGE_RECTS {
+            // hundreds of small rects cost more to queue and clip than repainting the (opaque) window
+            self.area.queue_draw();
+        } else {
+            for r in &damage.rects {
+                self.area.queue_draw_area(r.x, r.y, r.w, r.h);
+            }
+        }
+    }
+
+    /// While frozen the animation stops (the last picture stays on screen).
+    #[allow(dead_code)] // used by the menu (Task 17+)
+    pub fn set_frozen(&self, frozen: bool) {
+        self.frozen.set(frozen);
+    }
+
+    /// One-shot timer for the next 50 ms wall-clock boundary; re-armed by every tick, so it never drifts against the
+    /// clock the way a fixed 50 ms repeating timer does.
+    fn schedule(&self) {
+        let delay = next_tick_delay_ms(unix_ms_now());
+        let me = self.clone();
+        glib::timeout_add_local_once(Duration::from_millis(delay), move || {
+            me.tick(frame_index_now());
+            me.schedule();
+        });
+    }
+}
+
+/// Paint the renderer's picture (premultiplied ARGB32, stride = width: Cairo's native `ARGB32` layout) onto `cr`
+/// without copying it. Cairo only touches the clip GTK set up for the exposed region.
+fn paint_pixels(renderer: &Renderer, cr: &cairo::Context) {
+    let (w, h) = (renderer.width() as i32, renderer.height() as i32);
+    let pixels = renderer.pixels();
+    assert_eq!(pixels.len(), (w * h) as usize);
+    let stride = cairo::Format::ARgb32.stride_for_width(w as u32).unwrap_or(w * 4);
+    assert_eq!(stride, w * 4);
+    // SAFETY: the pointer addresses `h * stride` readable bytes (asserted above) that live in the renderer, which the
+    // caller keeps borrowed for the whole call. The surface (and the source pattern that holds it) is dropped before
+    // returning: `save`/`restore` resets the context's source, so Cairo keeps no reference to the buffer afterwards.
+    // The surface is only ever read from (painted with operator Source), never written through.
+    let surface = unsafe {
+        cairo::ImageSurface::create_for_data_unsafe(pixels.as_ptr() as *mut u8, cairo::Format::ARgb32, w, h, stride)
+    };
+    let Ok(surface) = surface else { return };
+    let _ = cr.save();
+    let _ = cr.set_source_surface(&surface, 0.0, 0.0);
+    cr.set_operator(cairo::Operator::Source);
+    let _ = cr.paint();
+    let _ = cr.restore();
+    surface.flush();
+    drop(surface);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn frame_index_is_wall_clock() {
+        let a = frame_index_now();
+        std::thread::sleep(Duration::from_millis(120));
+        let b = frame_index_now();
+        assert!((2..=3).contains(&(b - a)), "a={a} b={b}");
+        assert_eq!(frame_index_at(1_700_000_000_000), 34_000_000_000);
+    }
+
+    #[test]
+    fn next_tick_delay_hits_boundary() {
+        assert_eq!(next_tick_delay_ms(1000), 51);
+        assert_eq!(next_tick_delay_ms(1049), 2);
+        assert_eq!(next_tick_delay_ms(1050), 51);
+    }
+
+    #[test]
+    fn corner_inset_rounds_the_corners() {
+        // radius 10 on an 833 px tall window: the top and bottom rows lose most, the middle rows nothing.
+        assert!(corner_inset(0, 833, 10) >= 6);
+        assert!(corner_inset(832, 833, 10) >= 6);
+        assert_eq!(corner_inset(10, 833, 10), 0);
+        assert_eq!(corner_inset(400, 833, 10), 0);
+        // monotone: the inset never grows towards the middle
+        for y in 0..10 {
+            assert!(corner_inset(y, 833, 10) >= corner_inset(y + 1, 833, 10));
+        }
+    }
+}

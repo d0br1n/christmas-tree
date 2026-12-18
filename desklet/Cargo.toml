@@ -1,5 +1,5 @@
 [workspace]
-members = ["engine", "render"]
+members = ["engine", "render", "app"]
 resolver = "3"
 
 [profile.dev]
