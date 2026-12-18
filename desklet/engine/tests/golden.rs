@@ -1,0 +1,581 @@
+//! Golden-fixture tests: the Rust engine against the JS engine (`xl/tree_xl.js`).
+//!
+//! Fixtures live in `tests/golden/*.json.gz`; their format is documented in the header comment of
+//! `tools/dump_golden.js`. This file holds the reusable machinery (loader, typed-array decoders,
+//! `assert_grid` + `Budget`, diff PNG writer) and the tests that use it. Later tasks add scenario
+//! replay helpers and more tests below.
+#![allow(dead_code)] // shared helpers: not every test binary section uses all of them yet
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use base64::Engine as _;
+use serde_json::Value;
+
+use engine::{color, jsmath};
+
+// ====================================================================================== fixture loader
+
+pub const COLS: usize = 160;
+pub const ROWS: usize = 100;
+pub const N: usize = COLS * ROWS;
+
+pub struct Checkpoint {
+    pub what: String,
+    pub args: Value,
+    pub data: Value,
+}
+
+pub struct Fixture {
+    pub name: String,
+    pub checkpoints: Vec<Checkpoint>,
+}
+
+fn golden_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("golden")
+}
+
+/// Load and parse `tests/golden/<name>.json.gz`.
+pub fn load(name: &str) -> Fixture {
+    let path = golden_dir().join(format!("{name}.json.gz"));
+    let file = std::fs::File::open(&path).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(file)
+        .read_to_string(&mut text)
+        .unwrap_or_else(|e| panic!("gunzip {}: {e}", path.display()));
+    let mut root: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()));
+    let list = root["checkpoints"].take();
+    let checkpoints = list
+        .as_array()
+        .unwrap_or_else(|| panic!("{name}: no checkpoints array"))
+        .iter()
+        .map(|c| Checkpoint {
+            what: c["what"].as_str().expect("checkpoint.what").to_string(),
+            args: c["args"].clone(),
+            data: c["data"].clone(),
+        })
+        .collect();
+    Fixture { name: name.to_string(), checkpoints }
+}
+
+impl Fixture {
+    /// All checkpoints of one kind, in file order.
+    pub fn all(&self, what: &str) -> Vec<&Checkpoint> {
+        self.checkpoints.iter().filter(|c| c.what == what).collect()
+    }
+    /// The `nth` checkpoint of kind `what`.
+    pub fn nth(&self, what: &str, nth: usize) -> &Checkpoint {
+        self.all(what)
+            .get(nth)
+            .copied()
+            .unwrap_or_else(|| panic!("{}: no `{what}` checkpoint #{nth}", self.name))
+    }
+}
+
+impl Checkpoint {
+    /// base64 typed arrays stored under `data[key]` (little-endian).
+    pub fn bytes(&self, key: &str) -> Vec<u8> {
+        b64(self.data[key].as_str().unwrap_or_else(|| panic!("data.{key} is not a string")))
+    }
+    pub fn u8s(&self, key: &str) -> Vec<u8> {
+        self.bytes(key)
+    }
+    pub fn u16s(&self, key: &str) -> Vec<u16> {
+        chunks::<2, u16>(&self.bytes(key), u16::from_le_bytes)
+    }
+    pub fn u32s(&self, key: &str) -> Vec<u32> {
+        chunks::<4, u32>(&self.bytes(key), u32::from_le_bytes)
+    }
+    pub fn i32s(&self, key: &str) -> Vec<i32> {
+        chunks::<4, i32>(&self.bytes(key), i32::from_le_bytes)
+    }
+    pub fn f32s(&self, key: &str) -> Vec<f32> {
+        chunks::<4, f32>(&self.bytes(key), f32::from_le_bytes)
+    }
+    pub fn f64s(&self, key: &str) -> Vec<f64> {
+        chunks::<8, f64>(&self.bytes(key), f64::from_le_bytes)
+    }
+}
+
+pub fn b64(s: &str) -> Vec<u8> {
+    base64::engine::general_purpose::STANDARD.decode(s).expect("base64")
+}
+
+#[allow(clippy::chunks_exact_to_as_chunks)]
+fn chunks<const W: usize, T>(bytes: &[u8], f: fn([u8; W]) -> T) -> Vec<T> {
+    assert_eq!(bytes.len() % W, 0, "typed array length is not a multiple of {W}");
+    bytes.chunks_exact(W).map(|c| f(c.try_into().unwrap())).collect()
+}
+
+/// A double stored as 16 lowercase hex digits of its IEEE-754 bit pattern (helpers fixtures).
+pub fn fx(v: &Value) -> f64 {
+    let s = v.as_str().unwrap_or_else(|| panic!("f64 hex expected, got {v}"));
+    f64::from_bits(u64::from_str_radix(s, 16).unwrap_or_else(|e| panic!("bad f64 hex {s:?}: {e}")))
+}
+
+/// A `[r, g, b]` triple of f64 hex values.
+pub fn fx3(v: &Value) -> [f64; 3] {
+    let a = v.as_array().expect("array of 3");
+    assert_eq!(a.len(), 3);
+    [fx(&a[0]), fx(&a[1]), fx(&a[2])]
+}
+
+// ====================================================================================== grid comparison
+
+/// Borrowed view of one composed frame / static grid. `bg` is -1 for "no background colour", otherwise 0xRRGGBB;
+/// `fg` is 0xRRGGBB with bit 24 = bold. `decor`, when given, marks cells that belong to an ornament, bulb or strand
+/// (the caller derives it, e.g. from `layer == 7`): those cells must match in glyph even under a lenient budget.
+#[derive(Clone, Copy)]
+pub struct GridRef<'a> {
+    pub cols: usize,
+    pub ch: &'a [u16],
+    pub fg: &'a [u32],
+    pub bg: &'a [i32],
+    pub decor: Option<&'a [bool]>,
+}
+
+impl<'a> GridRef<'a> {
+    /// A grid of the standard 160x100 size without a decoration mask.
+    pub fn new(ch: &'a [u16], fg: &'a [u32], bg: &'a [i32]) -> Self {
+        GridRef { cols: COLS, ch, fg, bg, decor: None }
+    }
+    pub fn with_decor(mut self, decor: &'a [bool]) -> Self {
+        self.decor = Some(decor);
+        self
+    }
+    fn len(&self) -> usize {
+        self.ch.len()
+    }
+}
+
+/// How much a grid may deviate from the expected one.
+#[derive(Clone, Copy, Debug)]
+pub struct Budget {
+    /// Largest fraction of cells that may differ.
+    pub max_cell_fraction: f64,
+    /// Largest allowed difference per colour channel (0..255) before a cell counts as different.
+    pub channel_tol: u32,
+    /// Cells flagged in `decor` (of either grid) must match in glyph: no decoration cell missing or added.
+    pub strict_decor: bool,
+}
+
+impl Budget {
+    /// Bit-exact: every cell must be identical.
+    pub const EXACT: Budget = Budget { max_cell_fraction: 0.0, channel_tol: 0, strict_decor: true };
+    /// The spec's budget: at most 0.2 % of cells differ (32 of 16,000), colour within 2/255 per channel,
+    /// no ornament / bulb / strand cell missing or added.
+    pub const SPEC: Budget = Budget { max_cell_fraction: 0.002, channel_tol: 2, strict_decor: true };
+
+    fn max_cells(&self, n: usize) -> usize {
+        (n as f64 * self.max_cell_fraction + 1e-9).floor() as usize
+    }
+}
+
+fn channels(c: u32) -> [i32; 3] {
+    [((c >> 16) & 255) as i32, ((c >> 8) & 255) as i32, (c & 255) as i32]
+}
+
+fn colour_differs(a: u32, b: u32, tol: u32) -> bool {
+    let (x, y) = (channels(a), channels(b));
+    (0..3).any(|k| (x[k] - y[k]).unsigned_abs() > tol)
+}
+
+#[derive(Default, Debug)]
+pub struct Diff {
+    pub cells: Vec<usize>,
+    pub decor_cells: Vec<usize>,
+}
+
+/// Compare two grids under a budget (no panic, no file output).
+pub fn diff_grids(got: GridRef, want: GridRef, budget: Budget) -> Diff {
+    assert_eq!(got.len(), want.len(), "grid sizes differ");
+    assert!(got.fg.len() == got.len() && got.bg.len() == got.len(), "got: ch/fg/bg lengths differ");
+    assert!(want.fg.len() == want.len() && want.bg.len() == want.len(), "want: ch/fg/bg lengths differ");
+    let mut d = Diff::default();
+    for i in 0..got.len() {
+        let bold_differs = (got.fg[i] ^ want.fg[i]) & 0x100_0000 != 0;
+        let bg_differs = match (got.bg[i] < 0, want.bg[i] < 0) {
+            (true, true) => false,
+            (false, false) => colour_differs(got.bg[i] as u32, want.bg[i] as u32, budget.channel_tol),
+            _ => true,
+        };
+        let differs = got.ch[i] != want.ch[i]
+            || bold_differs
+            || bg_differs
+            || colour_differs(got.fg[i], want.fg[i], budget.channel_tol);
+        if !differs {
+            continue;
+        }
+        d.cells.push(i);
+        let decor = got.decor.is_some_and(|m| m[i]) || want.decor.is_some_and(|m| m[i]);
+        if decor && (got.ch[i] != want.ch[i] || budget.channel_tol == 0) {
+            d.decor_cells.push(i);
+        }
+    }
+    d
+}
+
+/// Assert `got` matches `want` within `budget`. On failure writes `target/golden-diff/<name>-<label>.png`
+/// (left: expected grid, right: expected grid dimmed with the differing cells in red) and panics with a summary.
+pub fn assert_grid(name: &str, label: &str, got: GridRef, want: GridRef, budget: Budget) {
+    let d = diff_grids(got, want, budget);
+    let allowed = budget.max_cells(got.len());
+    let too_many = d.cells.len() > allowed;
+    let decor_bad = budget.strict_decor && !d.decor_cells.is_empty();
+    if !too_many && !decor_bad {
+        return;
+    }
+    let png = write_diff_png(name, label, got, want, &d);
+    let first: Vec<String> = d
+        .cells
+        .iter()
+        .take(8)
+        .map(|&i| {
+            format!(
+                "  cell {i} (x={}, y={}): got ch={:#06x} fg={:#09x} bg={}  want ch={:#06x} fg={:#09x} bg={}",
+                i % got.cols,
+                i / got.cols,
+                got.ch[i],
+                got.fg[i],
+                got.bg[i],
+                want.ch[i],
+                want.fg[i],
+                want.bg[i]
+            )
+        })
+        .collect();
+    panic!(
+        "{name}/{label}: {} of {} cells differ (allowed {allowed}), {} decoration cells differ; diff image: {}\n{}",
+        d.cells.len(),
+        got.len(),
+        d.decor_cells.len(),
+        png.display(),
+        first.join("\n")
+    );
+}
+
+const PX: usize = 4; // pixels per cell in the diff image
+
+fn diff_dir() -> PathBuf {
+    // <workspace>/target/golden-diff  (engine's manifest dir is <workspace>/engine)
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("target").join("golden-diff")
+}
+
+fn render_cell(fg: u32, bg: i32, ch: u16, dim: f64) -> [u8; 3] {
+    let src = if ch != 32 && ch != 0 { fg & 0xff_ffff } else if bg >= 0 { bg as u32 } else { 0 };
+    let c = channels(src);
+    [0, 1, 2].map(|k| (c[k] as f64 * dim) as u8)
+}
+
+fn write_diff_png(name: &str, label: &str, got: GridRef, want: GridRef, d: &Diff) -> PathBuf {
+    let dir = diff_dir();
+    std::fs::create_dir_all(&dir).expect("create golden-diff dir");
+    let path = dir.join(format!("{name}-{label}.png"));
+    let (cols, rows) = (want.cols, want.len() / want.cols);
+    let (w, h) = (cols * PX * 2 + 8, rows * PX);
+    let mut img = vec![0u8; w * h * 3];
+    let mut differing = vec![false; want.len()];
+    for &i in &d.cells {
+        differing[i] = true;
+    }
+    for i in 0..want.len() {
+        let (cx, cy) = (i % cols, i / cols);
+        let left = render_cell(want.fg[i], want.bg[i], want.ch[i], 1.0);
+        let right = if differing[i] {
+            // red where it differs; brighter when it is a decoration cell
+            if got.decor.is_some_and(|m| m[i]) || want.decor.is_some_and(|m| m[i]) { [255, 255, 0] } else { [255, 0, 0] }
+        } else {
+            render_cell(want.fg[i], want.bg[i], want.ch[i], 0.35)
+        };
+        for py in 0..PX {
+            for px in 0..PX {
+                let y = cy * PX + py;
+                for (x0, c) in [(cx * PX + px, left), (cols * PX + 8 + cx * PX + px, right)] {
+                    let o = (y * w + x0) * 3;
+                    img[o..o + 3].copy_from_slice(&c);
+                }
+            }
+        }
+    }
+    let file = std::fs::File::create(&path).expect("create diff png");
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w as u32, h as u32);
+    enc.set_color(png::ColorType::Rgb);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header().expect("png header").write_image_data(&img).expect("png data");
+    path
+}
+
+// ====================================================================================== self-tests of the harness
+
+fn grid(ch: u16, fg: u32, bg: i32) -> (Vec<u16>, Vec<u32>, Vec<i32>) {
+    (vec![ch; 100], vec![fg; 100], vec![bg; 100])
+}
+
+#[test]
+fn budget_semantics() {
+    let (c, f, b) = grid(65, 0x102030, -1);
+    let want = GridRef { cols: 10, ch: &c, fg: &f, bg: &b, decor: None };
+    // identical
+    assert_grid("selftest", "same", want, want, Budget::EXACT);
+    // one cell off by 2/255 in one channel: fails EXACT, passes SPEC
+    let mut f2 = f.clone();
+    f2[5] = 0x102232;
+    let got = GridRef { fg: &f2, ..want };
+    assert_eq!(diff_grids(got, want, Budget::EXACT).cells, vec![5]);
+    assert!(diff_grids(got, want, Budget::SPEC).cells.is_empty());
+    // 3/255 off counts as a differing cell under SPEC but 1 cell of 100 is over the 0.2 % allowance
+    f2[5] = 0x102233;
+    let got = GridRef { fg: &f2, ..want };
+    assert_eq!(diff_grids(got, want, Budget::SPEC).cells, vec![5]);
+    // bold bit and bg presence count as differences
+    f2[5] = 0x1102030;
+    let got = GridRef { fg: &f2, ..want };
+    assert_eq!(diff_grids(got, want, Budget::SPEC).cells, vec![5]);
+    let mut b2 = b.clone();
+    b2[7] = 0;
+    let got = GridRef { bg: &b2, ..want };
+    assert_eq!(diff_grids(got, want, Budget::SPEC).cells, vec![7]);
+    // decoration: glyph mismatch on a decor cell is flagged, a colour-only (in tolerance) one is not even a difference
+    let mut c2 = c.clone();
+    c2[9] = 66;
+    let mut decor = vec![false; 100];
+    decor[9] = true;
+    let got = GridRef { ch: &c2, decor: Some(&decor), ..want };
+    assert_eq!(diff_grids(got, want, Budget::SPEC).decor_cells, vec![9]);
+    // budget count: 16,000 cells allow 32
+    assert_eq!(Budget::SPEC.max_cells(16_000), 32);
+    assert_eq!(Budget::EXACT.max_cells(16_000), 0);
+}
+
+#[test]
+fn assert_grid_writes_diff_image_on_failure() {
+    let (c, f, b) = grid(65, 0x102030, -1);
+    let want = GridRef { cols: 10, ch: &c, fg: &f, bg: &b, decor: None };
+    let mut c2 = c.clone();
+    c2[3] = 70;
+    let got = GridRef { ch: &c2, ..want };
+    let r = std::panic::catch_unwind(|| assert_grid("selftest", "fail", got, want, Budget::EXACT));
+    assert!(r.is_err(), "EXACT must fail on a differing cell");
+    assert!(diff_dir().join("selftest-fail.png").exists());
+}
+
+// ====================================================================================== helpers_match_js
+
+/// Every vector of `helpers.json.gz`: floats bit-for-bit (NaN: both NaN), integers `==`.
+#[test]
+fn helpers_match_js() {
+    let fix = load("helpers");
+    let cp = fix.nth("helpers", 0);
+    let h = &cp.data;
+    let arr = |k: &str| h[k].as_array().unwrap_or_else(|| panic!("helpers.{k} missing")).clone();
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+
+    // equal bits, except that every NaN matches every NaN (the fixture stores NaN canonically)
+    let same = |got: f64, want: f64| got.is_nan() && want.is_nan() || got.to_bits() == want.to_bits();
+    macro_rules! check {
+        ($name:expr, $got:expr, $want:expr, $ctx:expr) => {{
+            let (g, w): (f64, f64) = ($got, $want);
+            assert!(same(g, w), "{}: got {g:?} ({:#018x}) want {w:?} ({:#018x}) for {}", $name, g.to_bits(), w.to_bits(), $ctx);
+        }};
+    }
+    macro_rules! check3 {
+        ($name:expr, $got:expr, $want:expr, $ctx:expr) => {{
+            let (g, w): ([f64; 3], [f64; 3]) = ($got, $want);
+            for k in 0..3 {
+                assert!(same(g[k], w[k]), "{}[{k}]: got {:?} want {:?} for {}", $name, g[k], w[k], $ctx);
+            }
+        }};
+    }
+
+    for v in arr("hash") {
+        let a: Vec<f64> = v["in"].as_array().unwrap().iter().map(fx).collect();
+        let got = jsmath::hash(jsmath::to_int32(a[0]), jsmath::to_int32(a[1]), jsmath::to_int32(a[2]), jsmath::to_int32(a[3]));
+        check!("hash", got, fx(&v["out"]), format!("{a:?}"));
+    }
+    counts.push(("hash", arr("hash").len()));
+
+    for v in arr("rng") {
+        let seed = fx(&v["seed"]);
+        let mut r = jsmath::Rng::new(seed);
+        for (i, o) in v["out"].as_array().unwrap().iter().enumerate() {
+            check!("rng", r.next(), fx(o), format!("seed {seed:?} output {i}"));
+        }
+    }
+    counts.push(("rng", arr("rng").len()));
+
+    for v in arr("pack") {
+        let c = fx3(&v["in"]);
+        assert_eq!(color::pack(c) as i64, v["out"].as_i64().unwrap(), "pack {c:?}");
+    }
+    for v in arr("unpack") {
+        let p = v["in"].as_i64().unwrap() as i32 as u32; // JS ints (possibly negative) -> the same 32 bits
+        check3!("unpack", color::unpack(p), fx3(&v["out"]), format!("{p:#x}"));
+    }
+    counts.push(("pack", arr("pack").len()));
+    counts.push(("unpack", arr("unpack").len()));
+
+    for v in arr("round") {
+        let x = fx(&v["in"]);
+        check!("round", jsmath::js_round(x), fx(&v["out"]), format!("{x:?}"));
+    }
+    for v in arr("floorceil") {
+        let x = fx(&v["in"]);
+        check!("floor", x.floor(), fx(&v["floor"]), format!("{x:?}"));
+        check!("ceil", x.ceil(), fx(&v["ceil"]), format!("{x:?}"));
+    }
+    for v in arr("maxmin") {
+        let (a, b) = (fx(&v["a"]), fx(&v["b"]));
+        check!("max", jsmath::js_max(a, b), fx(&v["max"]), format!("{a:?},{b:?}"));
+        check!("min", jsmath::js_min(a, b), fx(&v["min"]), format!("{a:?},{b:?}"));
+    }
+    counts.push(("round", arr("round").len()));
+    counts.push(("floorceil", arr("floorceil").len()));
+    counts.push(("maxmin", arr("maxmin").len()));
+
+    for v in arr("toint") {
+        let x = fx(&v["in"]);
+        assert_eq!(jsmath::to_int32(x) as i64, v["i32"].as_i64().unwrap(), "to_int32({x:?})");
+        assert_eq!(jsmath::to_uint32(x) as i64, v["u32"].as_i64().unwrap(), "to_uint32({x:?})");
+    }
+    for v in arr("imul") {
+        let (a, b) = (v["a"].as_i64().unwrap() as i32, v["b"].as_i64().unwrap() as i32);
+        assert_eq!(jsmath::imul(a, b) as i64, v["out"].as_i64().unwrap(), "imul({a},{b})");
+    }
+    for v in arr("shift") {
+        // shifts are plain Rust shifts with the count masked to 5 bits, as JS does
+        let (a, n) = (v["a"].as_i64().unwrap() as i32, v["n"].as_u64().unwrap() as u32);
+        assert_eq!((a << (n & 31)) as i64, v["shl"].as_i64().unwrap(), "{a} << {n}");
+        assert_eq!((a >> (n & 31)) as i64, v["shr"].as_i64().unwrap(), "{a} >> {n}");
+        assert_eq!(((a as u32) >> (n & 31)) as i64, v["ushr"].as_i64().unwrap(), "{a} >>> {n}");
+    }
+    counts.push(("toint", arr("toint").len()));
+    counts.push(("imul", arr("imul").len()));
+    counts.push(("shift", arr("shift").len()));
+
+    macro_rules! unary {
+        ($key:expr, $f:expr) => {{
+            let v = arr($key);
+            for e in &v {
+                let x = fx(&e["in"]);
+                check!($key, $f(x), fx(&e["out"]), format!("{x:?}"));
+            }
+            counts.push(($key, v.len()));
+        }};
+    }
+    unary!("sin", jsmath::sin);
+    unary!("cos", jsmath::cos);
+    unary!("exp", jsmath::exp);
+    unary!("acos", jsmath::acos);
+    unary!("sqrt", jsmath::sqrt);
+
+    macro_rules! binary {
+        ($key:expr, $f:expr) => {{
+            let v = arr($key);
+            for e in &v {
+                let (a, b) = (fx(&e["a"]), fx(&e["b"]));
+                check!($key, $f(a, b), fx(&e["out"]), format!("{a:?},{b:?}"));
+            }
+            counts.push(($key, v.len()));
+        }};
+    }
+    binary!("pow", jsmath::pow);
+    binary!("atan2", jsmath::atan2);
+    for key in ["hypot2"] {
+        let v = arr(key);
+        for e in &v {
+            let (a, b) = (fx(&e["a"]), fx(&e["b"]));
+            check!(key, jsmath::hypot(&[a, b]), fx(&e["out"]), format!("{a:?},{b:?}"));
+        }
+        counts.push((key, v.len()));
+    }
+    let v = arr("hypot3");
+    for e in &v {
+        let (a, b, c) = (fx(&e["a"]), fx(&e["b"]), fx(&e["c"]));
+        check!("hypot3", jsmath::hypot(&[a, b, c]), fx(&e["out"]), format!("{a:?},{b:?},{c:?}"));
+    }
+    counts.push(("hypot3", v.len()));
+
+    for e in arr("clamp") {
+        let (x, a, b) = (fx(&e["x"]), fx(&e["a"]), fx(&e["b"]));
+        check!("clamp", jsmath::clamp(x, a, b), fx(&e["out"]), format!("{x:?},{a:?},{b:?}"));
+    }
+    for e in arr("smooth") {
+        let (a, b, x) = (fx(&e["a"]), fx(&e["b"]), fx(&e["x"]));
+        check!("smooth", jsmath::smooth(a, b, x), fx(&e["out"]), format!("{a:?},{b:?},{x:?}"));
+    }
+    for e in arr("mix") {
+        let (a, b, t) = (fx(&e["a"]), fx(&e["b"]), fx(&e["t"]));
+        check!("mix", jsmath::mix(a, b, t), fx(&e["out"]), format!("{a:?},{b:?},{t:?}"));
+    }
+    for e in arr("mix3") {
+        let (a, b, t) = (fx3(&e["a"]), fx3(&e["b"]), fx(&e["t"]));
+        check3!("mix3", jsmath::mix3(a, b, t), fx3(&e["out"]), format!("{a:?},{b:?},{t:?}"));
+    }
+    for e in arr("norm3") {
+        let v = fx3(&e["in"]);
+        check3!("norm3", jsmath::norm3(v), fx3(&e["out"]), format!("{v:?}"));
+    }
+    for k in ["clamp", "smooth", "mix", "mix3", "norm3"] {
+        counts.push((k, arr(k).len()));
+    }
+
+    for e in arr("tone1") {
+        let x = fx(&e["in"]);
+        check!("tone1", color::tone1(x), fx(&e["out"]), format!("{x:?}"));
+    }
+    for e in arr("tone") {
+        let c = fx3(&e["in"]);
+        check3!("tone", color::tone(c), fx3(&e["out"]), format!("{c:?}"));
+    }
+    for e in arr("lum") {
+        let c = fx3(&e["in"]);
+        check!("lum", color::lum(c), fx(&e["out"]), format!("{c:?}"));
+    }
+    for e in arr("hex") {
+        let s = e["in"].as_str().unwrap();
+        check3!("hex", color::hex(s), fx3(&e["out"]), s);
+    }
+    for k in ["tone1", "tone", "lum", "hex"] {
+        counts.push((k, arr(k).len()));
+    }
+
+    for e in arr("palette") {
+        let p: Vec<(f64, [f64; 3])> = e["P"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| (fx(&s[0]), color::hex(s[1].as_str().unwrap())))
+            .collect();
+        let v = fx(&e["v"]);
+        check3!("palette", color::palette(&p, v), fx3(&e["out"]), format!("{p:?} @ {v:?}"));
+    }
+    counts.push(("palette", arr("palette").len()));
+
+    for e in arr("normHex") {
+        let want = e["out"].as_str().map(str::to_string);
+        match e["in"].as_str() {
+            Some(s) => assert_eq!(color::norm_hex(s), want, "norm_hex({s:?})"),
+            // non-string JSON values (numbers, null, booleans, arrays, objects) are not representable as &str
+            // and normHex answers null for all of them
+            None => assert!(want.is_none(), "non-string input {} must normalise to null", e["in"]),
+        }
+    }
+    counts.push(("normHex", arr("normHex").len()));
+
+    for e in arr("tinselBase") {
+        let s = e["in"].as_str().unwrap();
+        check3!("tinselBase", color::tinsel_base(s), fx3(&e["out"]), s);
+    }
+    counts.push(("tinselBase", arr("tinselBase").len()));
+    // `tinselRGB` depends on engine state (state.tinselColor) and is ported with the engine proper.
+
+    for (k, n) in &counts {
+        assert!(*n > 0, "helpers section {k} is empty");
+    }
+    // every section the fixture holds (bar the one deferred above) must have been looked at
+    let seen: Vec<&str> = counts.iter().map(|(k, _)| *k).collect();
+    for key in h.as_object().unwrap().keys() {
+        let covered = seen.contains(&key.as_str()) || key == "tinselRGB";
+        assert!(covered, "helpers section {key} is not checked");
+    }
+}

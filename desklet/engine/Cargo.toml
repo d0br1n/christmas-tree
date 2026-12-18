@@ -1,0 +1,15 @@
+[package]
+name = "engine"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+libm = "0.2"
+
+[dev-dependencies]
+# float_roundtrip: golden fixtures carry plain-JSON doubles that must parse correctly rounded
+serde_json = { version = "1", features = ["float_roundtrip"] }
+flate2 = "1"
+base64 = "0.22"
+png = "0.17"
