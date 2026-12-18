@@ -990,15 +990,13 @@ fn scenario(name: &str) -> Value {
 /// Any scenario `opts` key other than `seed` / `ornaments` panics, as does an op the Rust engine cannot apply
 /// (`unimplemented op <name>`). For `static` checkpoints the harness does what the dumper does before reading the
 /// grid: `set({yaw})` when `yaw` is given, then a compose at the current yaw (`ensure(state.yaw)`, which equals
-/// the dumper's `frame(0)` while `spin` is off).
+/// the dumper's `frame(0)`: frame 0 has yaw offset 0 even while `spin` is on).
 ///
-/// `paint` replays `beginStrand; for each point: set({yaw}); frame(0); extendStrand; endStrand`. The ported engine
-/// has no `frame()` until Task 9; with `spin` off (true in every paint scenario) `frame(0)` composes at
-/// `state.yaw`, so the harness does `set({yaw})` + `ensure(state.yaw)` before each `extendStrand`. A scenario
-/// that painted with `spin` on would panic here rather than silently diverge. `undoStrand` / `clearStrands` map
-/// directly.
+/// `paint` replays `beginStrand; for each point: set({yaw}); frame(0); extendStrand; endStrand` exactly, `frame(0)`
+/// included (it composes at the new yaw and, like in JS, reuses the frame buffers). `undoStrand` / `clearStrands`
+/// map directly.
 ///
-/// `skip` lists checkpoint kinds this test does not check yet (e.g. `"frame"` until the frame port exists); a
+/// `skip` lists checkpoint kinds this test does not check (e.g. `"frame"` for a test of the static grid); a
 /// skipped checkpoint is still consumed (its op side effects are not replayed) and the callback is not called.
 /// Returns how many checkpoints were skipped so the test can assert the number, keeping every skip visible.
 pub fn replay(name: &str, skip: &[&str], mut on_checkpoint: impl FnMut(&mut Core, &Checkpoint, usize)) -> usize {
@@ -1038,7 +1036,6 @@ pub fn replay(name: &str, skip: &[&str], mut on_checkpoint: impl FnMut(&mut Core
             "clearStrands" => core.clear_strands(),
             "undoStrand" => core.undo_strand(),
             "paint" => {
-                assert!(!core.state.spin, "{name}: paint with spin on needs the frame port");
                 let kind = match arg["kind"].as_str() {
                     Some("lights") => StrandKind::Lights,
                     _ => StrandKind::Tinsel,
@@ -1053,8 +1050,7 @@ pub fn replay(name: &str, skip: &[&str], mut on_checkpoint: impl FnMut(&mut Core
                         yaw: Some(yaw),
                         ..Default::default()
                     });
-                    let yaw = core.state.yaw;
-                    core.ensure(yaw);
+                    core.frame(0, None);
                     core.extend_strand(id, pt[0].as_f64().expect("col"), pt[1].as_f64().expect("row"));
                 }
                 core.end_strand(id);
@@ -1267,7 +1263,7 @@ fn static_strings_decorated_matches_js() {
 
 #[test]
 fn custom_orn_matches_js() {
-    // statics + picks; the one frame checkpoint waits for the frame port
+    // statics + picks; the frame checkpoint is checked by `frames_match_js`
     let (seen, skipped) = run_ornament_scenario("custom_orn", &["frame"]);
     assert_eq!((seen["static"], seen["pick"], skipped), (4, 9, 1));
 }
@@ -1345,7 +1341,7 @@ fn check_brush(core: &Core, cp: &Checkpoint, n: usize) {
 
 #[test]
 fn strands_static_matches_js() {
-    // static grids only: the frame checkpoints wait for Task 9, the brush ones have their own test
+    // static grids only: the frame checkpoints are checked by `frames_match_js`, the brush ones have their own test
     let mut seen = 0;
     let skipped = replay("strands", &["frame", "brush"], |core, cp, n| {
         assert_eq!(cp.what, "static");
@@ -1353,7 +1349,7 @@ fn strands_static_matches_js() {
         seen += 1;
     });
     assert_eq!(seen, 4, "strands has four static checkpoints");
-    assert_eq!(skipped, 10 + 60, "10 frame checkpoints (Task 9) + 60 brush checkpoints");
+    assert_eq!(skipped, 10 + 60, "10 frame checkpoints + 60 brush checkpoints");
 }
 
 #[test]
@@ -1398,4 +1394,328 @@ fn strand_with_one_point_is_dropped() {
     core.begin_strand(StrandKind::Tinsel, "red", Some(2));
     core.clear_strands();
     assert!(core.strands.is_empty());
+}
+
+// ---------------------------------------------------------------------------------------- frame
+
+use engine::frame::{BrushAt, Frame, Ui};
+
+/// The `ui` argument of a `frame` checkpoint (`{selected?, hover?, brush?, noEvents?, loop?, loopFrom?}`).
+fn ui_from_args(ui: &Value) -> Option<Ui> {
+    if ui.is_null() {
+        return None;
+    }
+    let brush = ui.get("brush").filter(|b| !b.is_null()).map(|b| BrushAt {
+        col: b["col"].as_f64().expect("brush.col"),
+        row: b["row"].as_f64().expect("brush.row"),
+        kind: match b["kind"].as_str() {
+            Some("lights") => StrandKind::Lights,
+            Some("tinsel") => StrandKind::Tinsel,
+            other => panic!("brush kind {other:?}"),
+        },
+        color: b["color"].as_str().unwrap_or("").to_string(),
+        // absent width: 0, which `brush_profile` reads as the state's tinsel width
+        width: b["width"].as_u64().map_or(0, |w| w as u8),
+    });
+    Some(Ui {
+        selected: ui["selected"].as_u64().unwrap_or(0) as u32,
+        hover: ui["hover"].as_u64().unwrap_or(0) as u32,
+        brush,
+        no_events: ui["noEvents"].as_bool().unwrap_or(false),
+    })
+}
+
+/// Compare one frame sprite with the fixture's object: same key set, exact numbers.
+fn sprite_matches(got: &Sprite, want: &Value) -> Result<(), String> {
+    let obj = want.as_object().ok_or("sprite is not an object")?;
+    let num = |k: &str| -> Result<f64, String> {
+        obj.get(k)
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("no number `{k}` in {want}"))
+    };
+    let dash = |k: &str| -> Result<Vec<f64>, String> {
+        obj.get(k)
+            .and_then(Value::as_array)
+            .map(|a| a.iter().map(|v| v.as_f64().unwrap()).collect())
+            .ok_or_else(|| format!("no array `{k}` in {want}"))
+    };
+    let mut fields: Vec<(&str, f64)> = Vec::new();
+    let mut dashes: Option<Vec<f64>> = None;
+    let keys: usize;
+    match got {
+        Sprite::Glyph {
+            x,
+            y,
+            ch,
+            color,
+            bg,
+            alpha,
+            size,
+        } => {
+            if obj.get("ch").and_then(Value::as_str) != Some(&ch.to_string()) {
+                return Err(format!("ch {ch:?} vs {want}"));
+            }
+            assert!(bg.is_none(), "frame glyph sprites carry no bg");
+            fields.extend([
+                ("x", *x),
+                ("y", *y),
+                ("color", *color as f64),
+                ("size", *size),
+                ("alpha", *alpha),
+            ]);
+            keys = 6;
+        }
+        Sprite::Ring {
+            x,
+            y,
+            rx,
+            ry,
+            alpha,
+            color,
+            width,
+            dash: d,
+        } => {
+            if obj.get("shape").and_then(Value::as_str) != Some("ring") {
+                return Err(format!("shape ring vs {want}"));
+            }
+            fields.extend([("x", *x), ("y", *y), ("rx", *rx), ("ry", *ry)]);
+            fields.extend([
+                ("alpha", alpha.ok_or("ring without alpha")?),
+                ("color", color.ok_or("ring without colour")? as f64),
+                ("width", width.ok_or("ring without width")?),
+            ]);
+            dashes = Some(d.clone());
+            keys = 9;
+        }
+        Sprite::Rect {
+            x,
+            y,
+            w,
+            h,
+            alpha,
+            color,
+            width,
+            dash: d,
+        } => {
+            if obj.get("shape").and_then(Value::as_str) != Some("rect") {
+                return Err(format!("shape rect vs {want}"));
+            }
+            fields.extend([("x", *x), ("y", *y), ("w", *w), ("h", *h)]);
+            fields.extend([
+                ("alpha", alpha.ok_or("rect without alpha")?),
+                ("color", color.ok_or("rect without colour")? as f64),
+                ("width", width.ok_or("rect without width")?),
+            ]);
+            dashes = Some(d.clone());
+            keys = 9;
+        }
+        Sprite::Dot { .. } => return Err("a dot sprite in a frame".into()),
+    }
+    if obj.len() != keys {
+        return Err(format!("{} keys in {want}, expected {keys}", obj.len()));
+    }
+    for (k, v) in fields {
+        if num(k)? != v {
+            return Err(format!("{k} = {v:?}, want {:?} in {want}", num(k)?));
+        }
+    }
+    if let Some(d) = dashes
+        && dash("dash")? != d
+    {
+        return Err(format!("dash {d:?} in {want}"));
+    }
+    Ok(())
+}
+
+/// A frame checkpoint: grids, `touched` (list, in order), `glows`, `sprites`, `index`, `t` and `yaw`, all exact.
+/// (`version` is the engine's compose counter: informational.)
+fn check_frame(name: &str, core: &mut Core, cp: &Checkpoint, n: usize) {
+    assert_eq!(cp.what, "frame");
+    let label = format!("frame{n}@{}", cp.args["index"]);
+    let fi = cp.args["index"].as_i64().expect("frame index");
+    let ui = ui_from_args(&cp.args["ui"]);
+    let fr = core.frame(fi, ui.as_ref()).clone();
+    let (want_ch, want_fg, want_bg) = (cp.u16s("ch"), cp.u32s("fg"), cp.i32s("bg"));
+    // the Rust engine's own static layer for this view marks the decoration cells (the star topper is layer 7)
+    let decor: Vec<bool> = core.layer.iter().map(|&l| l == 7).collect();
+    assert_grid(
+        name,
+        &label,
+        GridRef::new(&fr.ch, &fr.fg, &fr.bg).with_decor(&decor),
+        GridRef::new(&want_ch, &want_fg, &want_bg),
+        Budget::EXACT,
+    );
+    let want_touched = cp.i32s("touched");
+    assert_eq!(fr.touched, want_touched, "{name}/{label}: touched list (order matters)");
+    let want_glows = cp.data["glows"].as_array().expect("glows");
+    assert_eq!(fr.glows.len(), want_glows.len(), "{name}/{label}: glow count");
+    for (k, (g, w)) in fr.glows.iter().zip(want_glows).enumerate() {
+        let w: Vec<f64> = w.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        let got = [g.x, g.y, g.r, g.rgb[0] as f64, g.rgb[1] as f64, g.rgb[2] as f64, g.a];
+        assert_eq!(got.to_vec(), w, "{name}/{label}: glow {k}");
+    }
+    let want_sprites = cp.data["sprites"].as_array().expect("sprites");
+    assert_eq!(fr.sprites.len(), want_sprites.len(), "{name}/{label}: sprite count");
+    for (k, (s, w)) in fr.sprites.iter().zip(want_sprites).enumerate() {
+        if let Err(e) = sprite_matches(s, w) {
+            panic!("{name}/{label}: sprite {k}: {e}");
+        }
+    }
+    assert_eq!(fr.index, cp.data["index"].as_i64().unwrap(), "{name}/{label}: index");
+    assert_eq!(fr.t, cp.data["t"].as_f64().unwrap(), "{name}/{label}: t");
+    assert_eq!(fr.yaw, cp.data["yaw"].as_f64().unwrap(), "{name}/{label}: yaw");
+}
+
+/// Replay `name` and check every `frame` (and `static`) checkpoint whose `skyEvents` is off. Frames with the sky
+/// events on wait for Task 10; they are counted, so the number of deferred frames is part of the assertion.
+/// Returns (frames checked, statics checked, sky frames deferred, other checkpoints skipped by kind).
+fn run_frame_scenario(name: &str, skip: &[&str]) -> (usize, usize, usize, usize) {
+    let (mut frames, mut statics, mut sky) = (0, 0, 0);
+    let skipped = replay(name, skip, |core, cp, n| match cp.what.as_str() {
+        "static" => {
+            check_static(name, &format!("static{n}"), core, cp, Budget::EXACT);
+            statics += 1;
+        }
+        "frame" if core.state.sky_events => sky += 1,
+        "frame" => {
+            check_frame(name, core, cp, n);
+            frames += 1;
+        }
+        other => panic!("{name}: unexpected checkpoint kind {other}"),
+    });
+    (frames, statics, sky, skipped)
+}
+
+#[test]
+fn frames_match_js() {
+    // sky events off everywhere here; the checkpoint kinds that other tests own are skipped by kind
+    assert_eq!(run_frame_scenario("default", &[]), (4, 1, 0, 0));
+    assert_eq!(run_frame_scenario("lightsnow", &[]), (45, 0, 0, 0));
+    assert_eq!(run_frame_scenario("strands", &["brush"]), (10, 4, 0, 60));
+    assert_eq!(run_frame_scenario("custom_orn", &["pick"]), (1, 4, 0, 9));
+    assert_eq!(run_frame_scenario("seed7", &[]), (2, 2, 0, 0));
+}
+
+/// `bigclock` runs absolute frames of ~3.6e10 (i64, JS `%` wrap); only the two frames after `skyEvents: false`
+/// are sky-free: the other seven wait for Task 10.
+#[test]
+fn bigclock_sky_off_frames_match_js() {
+    assert_eq!(run_frame_scenario("bigclock", &["schedule"]), (2, 0, 7, 2));
+}
+
+/// Check every frame of `name` whatever the sky-event setting (the hook is a no-op until Task 10, so this is only
+/// valid where no event is active at the frame: the JS picture then equals the sky-free one). Returns the count.
+fn run_all_frames(name: &str, skip: &[&str]) -> usize {
+    let mut frames = 0;
+    replay(name, skip, |core, cp, n| {
+        check_frame(name, core, cp, n);
+        frames += 1;
+    });
+    frames
+}
+
+/// Selection / hover rings, the brush cursor in every shape (tinsel, lights, clipped at an edge, with a selection)
+/// and a spinning tree. These scenarios run with the sky events on, which Task 10 draws; the frames here (the ui
+/// ones at 21 and 33, `spin` at 0 / 9 / 120 / 249) have no event in flight, so the JS picture is event-free and the
+/// exact comparison is already meaningful. Task 10 keeps them as regression checks.
+#[test]
+fn ui_overlays_and_spin_match_js() {
+    assert_eq!(run_all_frames("ui", &["static"]), 9);
+    let mut statics = 0;
+    let skipped = replay("ui", &["frame"], |core, cp, n| {
+        check_static("ui", &format!("static{n}"), core, cp, Budget::EXACT);
+        statics += 1;
+    });
+    assert_eq!((statics, skipped), (1, 9));
+    assert_eq!(run_all_frames("spin", &[]), 4);
+}
+
+/// The `sky` scenario (events, triggers, loops) is Task 10's: every one of its 29 frames is deferred.
+#[test]
+fn sky_scenario_frames_are_deferred_to_task_10() {
+    let skipped = replay("sky", &["frame", "schedule"], |_, cp, _| {
+        panic!("unexpected {}", cp.what)
+    });
+    assert_eq!(skipped, 29 + 3);
+}
+
+fn frames_equal(a: &Frame, b: &Frame) -> bool {
+    // `version` is the compose counter, not part of the picture
+    a.ch == b.ch
+        && a.fg == b.fg
+        && a.bg == b.bg
+        && a.touched == b.touched
+        && a.glows == b.glows
+        && a.sprites == b.sprites
+        && a.index == b.index
+        && a.t == b.t
+        && a.yaw == b.yaw
+}
+
+#[test]
+fn ui_never_leaks() {
+    let mut core = Core::new(2026);
+    core.set(StatePatch {
+        sky_events: Some(false),
+        ..Default::default()
+    });
+    let (a, b) = (core.ornaments[3].id, core.ornaments[10].id);
+    let before = core.frame(33, None).clone();
+    let ui = Ui {
+        selected: a,
+        hover: b,
+        brush: Some(BrushAt {
+            col: 80.6,
+            row: 50.2,
+            kind: StrandKind::Tinsel,
+            color: "red".into(),
+            width: 5,
+        }),
+        no_events: false,
+    };
+    let with_ui = core.frame(33, Some(&ui)).clone();
+    assert!(!frames_equal(&before, &with_ui), "the ui overlay must draw something");
+    assert!(!with_ui.sprites.is_empty() && with_ui.sprites.len() > before.sprites.len());
+    let after = core.frame(33, None);
+    assert!(
+        frames_equal(&before, after),
+        "frame(33) after a ui frame differs from before"
+    );
+}
+
+#[test]
+fn loop_closes() {
+    for spin in [false, true] {
+        let mut core = Core::new(2026);
+        core.set(StatePatch {
+            sky_events: Some(false),
+            spin: Some(spin),
+            ..Default::default()
+        });
+        for i in [0i64, 1, 17, 119, 239] {
+            let a = core.frame(i, None).clone();
+            let b = core.frame(i + 240, None);
+            assert!(frames_equal(&a, b), "spin {spin}: frame({i}) != frame({})", i + 240);
+            let c = core.frame(i - 240, None);
+            assert!(frames_equal(&a, c), "spin {spin}: frame({i}) != frame({})", i - 240);
+        }
+    }
+}
+
+#[test]
+fn yaw_at_wraps_like_js() {
+    let mut core = Core::new(2026);
+    core.set(StatePatch {
+        yaw: Some(0.5),
+        ..Default::default()
+    });
+    assert_eq!(core.yaw_at(-7), 0.5, "spin off: the yaw is the state's");
+    core.set(StatePatch {
+        spin: Some(true),
+        ..Default::default()
+    });
+    assert_eq!(core.yaw_at(0), 0.5);
+    assert_eq!(core.yaw_at(-1), core.yaw_at(239));
+    assert_eq!(core.yaw_at(240 + 17), core.yaw_at(17));
+    assert_eq!(core.yaw_at(120), 0.5 + std::f64::consts::TAU * 120.0 / 240.0);
 }

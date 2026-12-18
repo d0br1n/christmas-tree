@@ -95,9 +95,9 @@ pub struct StarCell {
     pub base: [f64; 3],
 }
 
-const STAR_CX: f64 = CX + 0.5;
-const STAR_CY: f64 = 7.0;
-const STAR_R: f64 = 6.0;
+pub(crate) const STAR_CX: f64 = CX + 0.5;
+pub(crate) const STAR_CY: f64 = 7.0;
+pub(crate) const STAR_R: f64 = 6.0;
 const STAR_RI: f64 = 0.42;
 
 /// `buildTopper()`: the star that always faces the viewer, as a list of cells.

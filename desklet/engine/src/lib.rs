@@ -13,6 +13,7 @@ pub mod color;
 pub mod compose;
 pub mod consts;
 mod fdlibm_trig;
+pub mod frame;
 pub mod jsmath;
 pub mod ornaments;
 pub mod state;
@@ -90,6 +91,9 @@ pub struct Core {
     pub dirty: bool,
     pub(crate) occlusion: OrnOcclusion,
     pub(crate) scratch: RenderScratch,
+    /// The animated frame handed out by `frame()` and its reusable working buffers (the JS `ach`/`afg`/`abg`, ...).
+    pub(crate) frame_out: frame::Frame,
+    pub(crate) frame_scratch: frame::FrameScratch,
 }
 
 impl Core {
@@ -146,6 +150,8 @@ impl Core {
             dirty: true,
             occlusion: OrnOcclusion::default(),
             scratch: RenderScratch::default(),
+            frame_out: frame::Frame::default(),
+            frame_scratch: frame::FrameScratch::default(),
         };
         core.auto_decorate_n(ornaments as usize);
         core

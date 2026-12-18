@@ -26,6 +26,10 @@ pub const APEX: f64 = 12.5;
 pub const TAU: f64 = 2.0 * PI;
 /// Loop length in seconds (`opts.period` default); the snow generation reads it.
 pub const PERIOD: f64 = 12.0;
+/// Frames per second (`opts.fps` default).
+pub const FPS: f64 = 20.0;
+/// Frames in one loop (`NFRAMES = Math.round(FPS * PERIOD)`).
+pub const NFRAMES: i64 = 240;
 
 /// Warm key light, upper left front.
 pub static LKEY: LazyLock<[f64; 3]> = LazyLock::new(|| norm3([-0.58, -0.52, 0.63]));

@@ -154,7 +154,7 @@ pub struct PreviewCell {
     pub bg: i32,
 }
 
-/// A frame sprite: glyphs (the animation layer, Task 9) and the outline shapes (ornament boxes, snap previews,
+/// A frame sprite: glyphs (the animation layer) and the outline shapes (ornament boxes, snap previews,
 /// selection / hover rings). The shape variants carry the optional drawing style the UI sets (`alpha`, packed
 /// `color`, line `width`, `dash` pattern); the ornament code leaves those unset.
 #[derive(Clone, Debug, PartialEq)]
