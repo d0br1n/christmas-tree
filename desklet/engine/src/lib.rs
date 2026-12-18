@@ -253,6 +253,15 @@ impl Engine {
         self.core.frame(fi, ui)
     }
 
+    /// `frame(fi, ui)` together with the static grid it was animated from, for a renderer that needs both: `frame`
+    /// borrows the engine mutably, so the static grid cannot be asked for afterwards. The frame is composed first
+    /// (with `spin` the view is composed at `yaw_at(fi)`), so the returned static grid is the one `frame.touched`
+    /// is relative to.
+    pub fn frame_with_static(&mut self, fi: i64, ui: Option<&Ui>) -> (&Frame, GridRef<'_>) {
+        self.core.frame(fi, ui);
+        (&self.core.frame_out, self.core.static_grid())
+    }
+
     /// The composed static grid (`T.static`) of the current view, composing first when settings changed.
     pub fn static_grid(&mut self) -> GridRef<'_> {
         self.ensure_view();
