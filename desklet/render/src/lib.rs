@@ -540,7 +540,8 @@ fn draw_glow(g: &Geo, gl: &Glow, clip: Rect, out: &mut [u32]) {
         ((gl.y + 0.5) * g.ch) as f32,
         (gl.r * f64::from(g.cw)) as f32,
     );
-    let (a, inv) = (gl.a as f32, 1.0 / rad);
+    // canvas clamps alpha to 0..=1
+    let (a, inv) = ((gl.a as f32).clamp(0.0, 1.0), 1.0 / rad);
     let rgb = gl.rgb.map(|c| f32::from(c) * a);
     let mut al = [0.0f32; CHUNK];
     for y in r.y..r.bottom() {
@@ -865,12 +866,6 @@ impl Renderer {
             let (out, stat) = (&mut self.out, &self.stat);
             tile_runs(&self.tiles, self.tw, band, |r| {
                 for y in r.y..r.bottom() {
-                    prefetch(stat, y as usize * stride + r.x as usize);
-                    prefetch(out, y as usize * stride + r.x as usize);
-                }
-            });
-            tile_runs(&self.tiles, self.tw, band, |r| {
-                for y in r.y..r.bottom() {
                     let (lo, hi) = (
                         y as usize * stride + r.x as usize,
                         y as usize * stride + r.right() as usize,
@@ -922,18 +917,6 @@ impl Renderer {
         std::mem::swap(&mut self.prev_sprite_rects, &mut self.sprite_rects);
         self.damage.clone()
     }
-}
-
-/// Hint the CPU to load the cache line holding `v[i]` (the layers are bigger than L2 and the damage is scattered).
-#[inline(always)]
-fn prefetch(v: &[u32], i: usize) {
-    #[cfg(target_arch = "x86_64")]
-    if let Some(p) = v.get(i) {
-        // SAFETY: a prefetch never faults, and the pointer is in bounds anyway
-        unsafe { std::arch::x86_64::_mm_prefetch((p as *const u32).cast::<i8>(), std::arch::x86_64::_MM_HINT_T0) };
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    let _ = (v, i);
 }
 
 /// Call `f` with the parts of `bounds` (a rectangle inside the window) that lie on marked tiles: horizontal runs, one

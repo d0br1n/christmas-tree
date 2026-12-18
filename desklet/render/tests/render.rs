@@ -331,30 +331,43 @@ fn glyph_overflow_fits_the_margins() {
     }
 }
 
-/// A snowy sky: every flake has its own size, but the atlas only gets one entry per 0.1 px of font size.
+/// Every sprite has its own continuous size, but the atlas only gets one entry per 0.1 px of font size (and phase).
 #[test]
 fn sprite_sizes_are_quantised() {
     let mut eng = new_engine();
+    let mut r = renderer();
+    r.draw(&mut eng, 7, None, &[]);
+    let base = r.cached_masks();
+    // 400 sizes from 1.0 to 1.28 = 5.4 px of font: 54 steps of 0.1 px; one row phase
+    for k in 0..400 {
+        let s = Sprite::Glyph {
+            x: 10.0 + f64::from(k) * 0.3,
+            y: 10.0,
+            ch: '*',
+            color: 0xffffff,
+            bg: None,
+            alpha: 1.0,
+            size: 1.0 + f64::from(k) * 0.0007,
+        };
+        r.draw(&mut eng, 7, None, std::slice::from_ref(&s));
+    }
+    let added = r.cached_masks() - base;
+    assert!(
+        (50..=60).contains(&added),
+        "{added} atlas masks for 400 distinct sizes (expected about 55)"
+    );
+    // and the snowy sky: dozens of flake sizes, a bounded atlas
     eng.set(StatePatch {
         snow: Some(1.0),
         ..StatePatch::default()
     });
-    let mut r = renderer();
-    let mut flakes = std::collections::BTreeSet::new();
     for fi in 0..120 {
         r.draw(&mut eng, fi, None, &[]);
-        for s in &eng.frame(fi, None).sprites {
-            if let Sprite::Glyph { size, .. } = s {
-                flakes.insert(size.to_bits());
-            }
-        }
     }
-    assert!(flakes.len() > 20, "flakes come in many sizes ({})", flakes.len());
     assert!(
-        r.cached_masks() < 400,
-        "{} atlas masks for {} flake sizes",
-        r.cached_masks(),
-        flakes.len()
+        r.cached_masks() < 600,
+        "{} masks after 120 snowy frames",
+        r.cached_masks()
     );
 }
 
