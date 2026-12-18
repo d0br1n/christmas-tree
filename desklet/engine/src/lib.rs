@@ -4,9 +4,9 @@
 //! `Math.max` NaN propagation, `Math.hypot`, ...) live in [`jsmath`] so the rest of the port can call them
 //! instead of re-deriving them.
 
+mod arm_pow;
+mod arm_pow_data;
 pub mod color;
 pub mod consts;
 mod fdlibm_trig;
-mod glibc_pow;
-mod glibc_pow_data;
 pub mod jsmath;

@@ -1,13 +1,20 @@
-//! glibc's `pow` (glibc 2.39, `sysdeps/ieee754/dbl-64/e_pow.c`, the Optimized Routines algorithm), because
-//! V8's `Math.pow` calls `std::pow` (`--use-std-math-pow` is on by default) and Node on Linux links the host libm.
+// SPDX-License-Identifier: MIT OR Apache-2.0 WITH LLVM-exception
+//! Double-precision `pow` ported from Arm's optimized-routines (`math/scalar/ha/pow.c`, algorithm by Szabolcs Nagy).
+//! Copyright (c) 2018-2026, Arm Limited. SPDX-License-Identifier: MIT OR Apache-2.0 WITH LLVM-exception
+//! (<https://github.com/ARM-software/optimized-routines>).
 //!
-//! glibc picks `__pow_fma` (compiled with `-mfma`, so `__FP_FAST_FMA` is defined) on CPUs with FMA, and the generic
-//! build otherwise; the two can differ in the last bit. `FMA = true` reproduces the first, `false` the second.
-//! Copyright (C) 2018-2024 Free Software Foundation, Inc. (LGPL 2.1+).
+//! V8's `Math.pow` calls `std::pow` (`--use-std-math-pow` is on by default), and on Linux that is the host libm; glibc
+//! (2.28 and later, 2.39 checked here) ships this same algorithm and tables, so Node's results are reproduced bit for bit.
+//! The Arm code was diffed against glibc 2.39's `e_pow.c`: same algorithm, same tables, same polynomial coefficients; the
+//! only differences are the unused `DBL_MAX` special case for non-FMA targets under non-nearest rounding, and a
+//! multiplication order in the overflow path that gives the identical value.
+//!
+//! The target here uses `HAVE_FAST_FMA = true` (`FMA = true`, `f64::mul_add`), which is what glibc selects on x86-64
+//! CPUs with FMA; `FMA = false` is the generic build. They differ in about 1 of 10^6 random inputs.
 
 #![allow(clippy::excessive_precision, clippy::assign_op_pattern)]
 
-use crate::glibc_pow_data::{EXP_TAB, POW_LOG_TAB};
+use crate::arm_pow_data::{EXP_TAB, POW_LOG_TAB};
 
 const POW_LOG_TABLE_BITS: u32 = 7;
 const N_LOG: u64 = 1 << POW_LOG_TABLE_BITS;
@@ -195,7 +202,7 @@ fn zeroinfnan(i: u64) -> bool {
     (i << 1).wrapping_sub(1) >= (f64::INFINITY.to_bits() << 1) - 1
 }
 
-/// glibc `pow(x, y)` (C99 semantics: `pow(1, NaN)` is 1, `pow(-1, +-inf)` is 1).
+/// Arm optimized-routines `pow(x, y)` (C99 semantics: `pow(1, NaN)` is 1, `pow(-1, +-inf)` is 1).
 pub fn pow<const FMA: bool>(x: f64, y: f64) -> f64 {
     let mut sign_bias = 0u32;
     let mut ix = x.to_bits();

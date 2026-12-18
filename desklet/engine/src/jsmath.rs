@@ -1,8 +1,9 @@
 //! ECMAScript number semantics and the engine's private numeric helpers (`tree_xl.js:28-60`).
 //!
 //! Float functions are bit-exact against V8 (Node v24.14.1), as checked by `tests/golden.rs::helpers_match_js`.
-//! `sin cos exp acos atan2` are the `libm` crate (fdlibm lineage, like V8's `ieee754`); `pow` is `libm::pow`
-//! plus the two places where ECMAScript differs from C99; `hypot` is a port of V8's `Math.hypot`.
+//! `exp acos atan2` are the `libm` crate (fdlibm lineage, like V8's `ieee754`); `sin cos` are a port of V8's fdlibm
+//! ([`crate::fdlibm_trig`]); `pow` is a port of Arm's optimized-routines `pow` (what Node's host libm runs) wrapped with
+//! V8's special cases ([`crate::arm_pow`]); `hypot` is a port of V8's `Math.hypot`.
 
 // ------------------------------------------------------------------------------------------ integer coercions
 
@@ -89,7 +90,8 @@ pub fn sqrt(x: f64) -> f64 {
 
 /// `Math.pow`, as V8 computes it (`v8::internal::math::pow` with the default `--use-std-math-pow`): ECMAScript's
 /// special cases first (NaN exponent, `+-1 ** +-Infinity`), V8's `y == 2` and `y == 0.5` shortcuts, then the host
-/// libm's `pow`, which on Linux is glibc's (see [`crate::glibc_pow`]; the FMA build, as chosen on x86-64 CPUs with FMA).
+/// libm's `pow`, which on Linux is the Arm optimized-routines algorithm (see [`crate::arm_pow`]; the FMA build, as chosen
+/// on x86-64 CPUs with FMA).
 pub fn pow(x: f64, y: f64) -> f64 {
     if y.is_nan() || (y.is_infinite() && x.abs() == 1.0) {
         return f64::NAN;
@@ -101,7 +103,7 @@ pub fn pow(x: f64, y: f64) -> f64 {
         // x ** 0.5 == sqrt(x), except for -Infinity; the + 0 turns -0 into +0
         return if x.is_infinite() { f64::INFINITY } else { (x + 0.0).sqrt() };
     }
-    crate::glibc_pow::pow::<true>(x, y)
+    crate::arm_pow::pow::<true>(x, y)
 }
 
 /// `Math.hypot(...values)`, ported from V8 (`MathHypot` in `src/builtins/math.tq`): scale every value by the
