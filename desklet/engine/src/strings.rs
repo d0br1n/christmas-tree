@@ -720,7 +720,8 @@ mod tests {
 
     #[test]
     fn compose_records_bulbs_tinsel_and_icicle_glints() {
-        let mut core = Core::new(2026);
+        // no ornaments: their glints would also land in `glint_cells`
+        let mut core = Core::with_ornaments(2026, 0);
         core.ensure(0.0);
         assert!(!core.bulbs.is_empty() && !core.tinsel_cells.is_empty() && !core.glint_cells.is_empty());
         // every surviving record still owns its cell

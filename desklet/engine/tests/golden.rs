@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use serde_json::Value;
 
+use engine::ornaments::{OrnamentSpec, Sprite};
 use engine::state::StatePatch;
 use engine::{Core, GridRef as CoreGrid, cloud, color, jsmath};
 
@@ -984,18 +985,31 @@ fn scenario(name: &str) -> Value {
 /// `on_checkpoint(core, checkpoint, n)` for every `checkpoint` op, `n` counting the checkpoints of that scenario
 /// from 0. `checkpoint` carries the fixture's args and data for that op.
 ///
-/// The Core starts with no ornaments (auto-decoration arrives with Task 7), so `clearOrnaments` is a no-op and only
-/// scenarios that clear them first can match the JS. An op the Rust engine cannot apply yet panics with
-/// `unimplemented op <name>`. For `static` checkpoints the harness does what the dumper does before reading the
+/// The engine is created like JS `create({seed, ornaments})`: it starts auto-decorated (default 64 ornaments).
+/// Any scenario `opts` key other than `seed` / `ornaments` panics, as does an op the Rust engine cannot apply
+/// (`unimplemented op <name>`). For `static` checkpoints the harness does what the dumper does before reading the
 /// grid: `set({yaw})` when `yaw` is given, then a compose at the current yaw (`ensure(state.yaw)`, which equals
 /// the dumper's `frame(0)` while `spin` is off).
-pub fn replay(name: &str, mut on_checkpoint: impl FnMut(&mut Core, &Checkpoint, usize)) {
+///
+/// `skip` lists checkpoint kinds this test does not check yet (e.g. `"frame"` until the frame port exists); a
+/// skipped checkpoint is still consumed (its op side effects are not replayed) and the callback is not called.
+/// Returns how many checkpoints were skipped so the test can assert the number, keeping every skip visible.
+pub fn replay(name: &str, skip: &[&str], mut on_checkpoint: impl FnMut(&mut Core, &Checkpoint, usize)) -> usize {
     let sc = scenario(name);
     let fix = load(name);
-    let opts = &sc["opts"];
-    let seed = opts["seed"].as_u64().map_or(2026, |s| s as u32);
-    let mut core = Core::new(seed);
+    let opts = sc["opts"].as_object().expect("scenario opts object");
+    for key in opts.keys() {
+        assert!(
+            key == "seed" || key == "ornaments",
+            "{name}: unrecognised scenario opt `{key}`"
+        );
+    }
+    let seed = opts.get("seed").and_then(Value::as_u64).map_or(2026, |s| s as u32);
+    // JS: `opts.ornaments == null ? 64 : opts.ornaments`
+    let ornaments = opts.get("ornaments").and_then(Value::as_u64).map_or(64, |n| n as u32);
+    let mut core = Core::with_ornaments(seed, ornaments);
     let mut next_cp = 0;
+    let mut skipped = 0;
     for step in sc["steps"].as_array().expect("steps") {
         let (op, arg) = step
             .as_object()
@@ -1007,7 +1021,13 @@ pub fn replay(name: &str, mut on_checkpoint: impl FnMut(&mut Core, &Checkpoint, 
                     serde_json::from_value(arg.clone()).unwrap_or_else(|e| panic!("{name}: bad set patch {arg}: {e}"));
                 core.set(patch);
             }
-            "clearOrnaments" => {} // the Core has none yet
+            "clearOrnaments" => core.clear_ornaments(),
+            "autoDecorate" => core.auto_decorate(arg.as_u64().expect("autoDecorate count") as u32),
+            "addOrnament" => {
+                let spec: OrnamentSpec = serde_json::from_value(arg[0].clone())
+                    .unwrap_or_else(|e| panic!("{name}: bad ornament spec {}: {e}", arg[0]));
+                core.add_ornament(&spec, arg[1].as_f64().expect("col"), arg[2].as_f64().expect("row"));
+            }
             "checkpoint" => {
                 let cp = &fix.checkpoints[next_cp];
                 assert_eq!(
@@ -1024,7 +1044,11 @@ pub fn replay(name: &str, mut on_checkpoint: impl FnMut(&mut Core, &Checkpoint, 
                     let yaw = core.state.yaw;
                     core.ensure(yaw);
                 }
-                on_checkpoint(&mut core, cp, next_cp);
+                if skip.contains(&cp.what.as_str()) {
+                    skipped += 1;
+                } else {
+                    on_checkpoint(&mut core, cp, next_cp);
+                }
                 next_cp += 1;
             }
             other => panic!("{name}: unimplemented op {other}"),
@@ -1035,6 +1059,7 @@ pub fn replay(name: &str, mut on_checkpoint: impl FnMut(&mut Core, &Checkpoint, 
         fix.checkpoints.len(),
         "{name}: not every checkpoint was visited"
     );
+    skipped
 }
 
 /// Compare the Core's static grid with a `static` checkpoint's `{ch, fg, bg, layer}`.
@@ -1055,22 +1080,170 @@ fn check_static(name: &str, label: &str, core: &Core, cp: &Checkpoint, budget: B
 #[test]
 fn static_bare_matches_js() {
     let mut seen = 0;
-    replay("bare", |core, cp, n| {
+    let skipped = replay("bare", &[], |core, cp, n| {
         assert_eq!(cp.what, "static");
-        check_static("bare", &format!("static{n}"), core, cp, Budget::SPEC);
+        check_static("bare", &format!("static{n}"), core, cp, Budget::EXACT);
         seen += 1;
     });
+    assert_eq!(skipped, 0);
     assert_eq!(seen, 3, "bare has three static checkpoints (yaw 0, 1.1, 3)");
 }
 
 #[test]
 fn static_strings_matches_js() {
-    // `strings_bare` = the `strings` steps on a tree whose 64 ornaments were cleared (ornaments arrive in Task 7)
+    // `strings_bare` = the `strings` steps on a tree whose 64 ornaments were cleared first
     let mut seen = 0;
-    replay("strings_bare", |core, cp, n| {
+    let skipped = replay("strings_bare", &[], |core, cp, n| {
         assert_eq!(cp.what, "static");
-        check_static("strings_bare", &format!("static{n}"), core, cp, Budget::SPEC);
+        check_static("strings_bare", &format!("static{n}"), core, cp, Budget::EXACT);
         seen += 1;
     });
+    assert_eq!(skipped, 0);
     assert_eq!(seen, 18, "strings has 5 widths x 3 colours + 3 toggle checkpoints");
+}
+
+// ---------------------------------------------------------------------------------------- ornaments
+
+/// Check one checkpoint of kind static / pick / snap / preview against the fixture.
+fn check_ornament_cp(name: &str, core: &mut Core, cp: &Checkpoint, n: usize) {
+    let label = format!("{}{n}", cp.what);
+    match cp.what.as_str() {
+        "static" => check_static(name, &label, core, cp, Budget::EXACT),
+        "pick" => {
+            let (col, row) = (cp.args["col"].as_f64().unwrap(), cp.args["row"].as_f64().unwrap());
+            let got = core.pick(col, row).map(|o| o.id as u64);
+            assert_eq!(got, cp.data["id"].as_u64(), "{name}/{label}: pick({col}, {row})");
+        }
+        "snap" => {
+            let spec: OrnamentSpec = serde_json::from_value(cp.args["spec"].clone()).unwrap();
+            let (col, row) = (cp.args["col"].as_f64().unwrap(), cp.args["row"].as_f64().unwrap());
+            let got = core.snap_preview(&spec, col, row);
+            match (&got, cp.data.as_array()) {
+                (None, None) => {
+                    assert!(cp.data.is_null(), "{name}/{label}: unexpected snap data {}", cp.data);
+                }
+                (Some(sprites), Some(want)) => {
+                    assert_eq!(sprites.len(), want.len(), "{name}/{label}: sprite count");
+                    for (s, w) in sprites.iter().zip(want) {
+                        let (shape, fields): (&str, Vec<(&str, f64)>) = match *s {
+                            Sprite::Ring { x, y, rx, ry, .. } => {
+                                ("ring", vec![("x", x), ("y", y), ("rx", rx), ("ry", ry)])
+                            }
+                            Sprite::Rect { x, y, w, h, .. } => ("rect", vec![("x", x), ("y", y), ("w", w), ("h", h)]),
+                            Sprite::Dot { x, y, r, .. } => ("dot", vec![("x", x), ("y", y), ("r", r)]),
+                            Sprite::Glyph { .. } => panic!("{name}/{label}: a glyph sprite in a snap preview"),
+                        };
+                        assert_eq!(w["shape"], shape, "{name}/{label}: shape");
+                        for (key, got) in fields {
+                            let want = w[key]
+                                .as_f64()
+                                .unwrap_or_else(|| panic!("{name}/{label}: no {key} in {w}"));
+                            assert!(
+                                (got - want).abs() <= 1e-9,
+                                "{name}/{label}: {shape}.{key} = {got}, want {want}"
+                            );
+                        }
+                    }
+                }
+                _ => panic!("{name}/{label}: snap is {got:?}, want {}", cp.data),
+            }
+        }
+        "preview" => {
+            let spec: OrnamentSpec = serde_json::from_value(cp.args["spec"].clone()).unwrap();
+            let got = engine::ornaments::preview_ornament(&spec);
+            let want = cp.data.as_array().expect("preview data array");
+            assert_eq!(
+                got.len(),
+                want.len(),
+                "{name}/{label}: preview cell count for {}",
+                cp.args["spec"]
+            );
+            for (k, (g, w)) in got.iter().zip(want).enumerate() {
+                assert_eq!(
+                    (g.dx as i64, g.dy as i64, g.ch.to_string(), g.color as i64, g.bg as i64),
+                    (
+                        w["dx"].as_i64().unwrap(),
+                        w["dy"].as_i64().unwrap(),
+                        w["ch"].as_str().unwrap().to_string(),
+                        w["color"].as_i64().unwrap(),
+                        w["bg"].as_i64().unwrap()
+                    ),
+                    "{name}/{label}: preview cell {k} for {}",
+                    cp.args["spec"]
+                );
+            }
+        }
+        other => panic!("{name}: unexpected checkpoint kind {other}"),
+    }
+}
+
+/// Replay `name`, checking every checkpoint kind except those in `skip`, and return how many of each were checked.
+fn run_ornament_scenario(name: &str, skip: &[&str]) -> (std::collections::BTreeMap<String, usize>, usize) {
+    let mut seen = std::collections::BTreeMap::new();
+    let skipped = replay(name, skip, |core, cp, n| {
+        check_ornament_cp(name, core, cp, n);
+        *seen.entry(cp.what.clone()).or_insert(0) += 1;
+    });
+    (seen, skipped)
+}
+
+#[test]
+fn static_decorated_matches_js() {
+    let (seen, skipped) = run_ornament_scenario("decorated_yaws", &["pick", "snap", "preview"]);
+    assert_eq!(seen["static"], 10, "8 yaws + a return to 0 + the initial one");
+    assert_eq!(
+        skipped,
+        12 + 30 + 37,
+        "pick / snap / preview are checked by their own tests"
+    );
+}
+
+#[test]
+fn pick_matches_js() {
+    let (seen, skipped) = run_ornament_scenario("decorated_yaws", &["static", "snap", "preview"]);
+    assert_eq!(seen["pick"], 12);
+    assert_eq!(skipped, 10 + 30 + 37);
+}
+
+#[test]
+fn snap_preview_matches_js() {
+    let (seen, skipped) = run_ornament_scenario("decorated_yaws", &["static", "pick", "preview"]);
+    assert_eq!(seen["snap"], 30);
+    assert_eq!(skipped, 10 + 12 + 37);
+}
+
+#[test]
+fn preview_matches_js() {
+    let (seen, skipped) = run_ornament_scenario("decorated_yaws", &["static", "pick", "snap"]);
+    assert_eq!(seen["preview"], 37);
+    assert_eq!(skipped, 10 + 12 + 30);
+}
+
+/// Everything in `decorated_yaws` in order (pick after the static compose, snap after the picks, ...).
+#[test]
+fn decorated_yaws_all_checkpoints_in_order() {
+    let (seen, skipped) = run_ornament_scenario("decorated_yaws", &[]);
+    assert_eq!(skipped, 0);
+    assert_eq!(seen.values().sum::<usize>(), 10 + 12 + 30 + 37);
+}
+
+#[test]
+fn static_strings_decorated_matches_js() {
+    // the original `strings` scenario: 64 auto-decorated ornaments under the strings
+    let (seen, skipped) = run_ornament_scenario("strings", &[]);
+    assert_eq!((seen["static"], skipped), (18, 0));
+}
+
+#[test]
+fn custom_orn_matches_js() {
+    // statics + picks; the one frame checkpoint waits for the frame port
+    let (seen, skipped) = run_ornament_scenario("custom_orn", &["frame"]);
+    assert_eq!((seen["static"], seen["pick"], skipped), (4, 9, 1));
+}
+
+#[test]
+fn seed7_matches_js() {
+    // seed 7 with 20 ornaments: also proves the shared-RNG pine stream at a non-default seed
+    let (seen, skipped) = run_ornament_scenario("seed7", &["frame"]);
+    assert_eq!((seen["static"], skipped), (2, 2));
 }

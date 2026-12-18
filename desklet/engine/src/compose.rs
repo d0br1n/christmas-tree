@@ -3,7 +3,7 @@
 //!
 //! JS stores into typed arrays: `Float32Array` values are narrowed to f32 where the JS stores them and widened
 //! again when read; everything else is f64. The pre-strung strings and icicles are drawn by [`crate::strings`];
-//! user strands and ornaments are stubs until Tasks 7-8 (the ornament-occlusion hooks are called but do nothing yet).
+//! user strands are a stub until Task 8; ornaments are drawn by [`crate::ornaments`].
 
 use std::f64::consts::PI;
 
@@ -40,8 +40,17 @@ pub fn scr_angle(dx: f64, dy: f64, dz: f64) -> f64 {
     atan2(dy * *CA + dz * *SA, dx)
 }
 
-/// `shadeSphere(n, base, gloss).c`: lit colour of a surface with normal `n` (key + spec + rim + fresnel env).
-pub fn shade_sphere(n: [f64; 3], base: [f64; 3], gloss: f64) -> [f64; 3] {
+/// The full `shadeSphere(n, base, gloss)` result: lit colour `c` plus the `diff`use, `spec`ular and `rim` terms.
+#[derive(Clone, Copy, Debug)]
+pub struct Shade {
+    pub c: [f64; 3],
+    pub diff: f64,
+    pub spec: f64,
+    pub rim: f64,
+}
+
+/// `shadeSphere(n, base, gloss)`: lit colour of a surface with normal `n` (key + spec + rim + fresnel env).
+pub fn shade_sphere_full(n: [f64; 3], base: [f64; 3], gloss: f64) -> Shade {
     let (lkey, lrim, view) = (*LKEY, *LRIM, *VIEW);
     let diff = js_max(0.0, n[0] * lkey[0] + n[1] * lkey[1] + n[2] * lkey[2]);
     let hv = norm3([lkey[0] + view[0], lkey[1] + view[1], lkey[2] + view[2]]);
@@ -56,11 +65,21 @@ pub fn shade_sphere(n: [f64; 3], base: [f64; 3], gloss: f64) -> [f64; 3] {
     } else {
         [0.10, 0.32, 0.16]
     };
-    [
-        base[0] * (0.10 + 1.05 * diff) + KEY[0] * spec * 1.5 + RIM[0] * rim * 0.55 + env[0] * fres * 0.55,
-        base[1] * (0.10 + 1.05 * diff) + KEY[1] * spec * 1.5 + RIM[1] * rim * 0.55 + env[1] * fres * 0.55,
-        base[2] * (0.10 + 1.05 * diff) + KEY[2] * spec * 1.5 + RIM[2] * rim * 0.65 + env[2] * fres * 0.55,
-    ]
+    Shade {
+        c: [
+            base[0] * (0.10 + 1.05 * diff) + KEY[0] * spec * 1.5 + RIM[0] * rim * 0.55 + env[0] * fres * 0.55,
+            base[1] * (0.10 + 1.05 * diff) + KEY[1] * spec * 1.5 + RIM[1] * rim * 0.55 + env[1] * fres * 0.55,
+            base[2] * (0.10 + 1.05 * diff) + KEY[2] * spec * 1.5 + RIM[2] * rim * 0.65 + env[2] * fres * 0.55,
+        ],
+        diff,
+        spec,
+        rim,
+    }
+}
+
+/// `shadeSphere(n, base, gloss).c`.
+pub fn shade_sphere(n: [f64; 3], base: [f64; 3], gloss: f64) -> [f64; 3] {
+    shade_sphere_full(n, base, gloss).c
 }
 
 /// One cell of the star topper template (`starTpl[n]`).
@@ -215,17 +234,6 @@ pub fn build_star_template() -> Vec<StarCell> {
     out
 }
 
-/// Ornament occlusion (`prepOrnOcclusion` and the footprint accumulation in `renderTree`). Empty until Task 7.
-#[derive(Default)]
-pub struct OrnOcclusion;
-
-impl OrnOcclusion {
-    /// `prepOrnOcclusion(yaw)`.
-    fn prep(&mut self, _yaw: f64) {}
-    /// The per-sample footprint loop: `i` is the cell, `(fx, fy)` the sample's screen position, `dep` its depth.
-    fn accumulate(&mut self, _i: usize, _fx: f64, _fy: f64, _dep: f64) {}
-}
-
 /// Per-cell scratch of `renderTree` (`FK`, `FV`, ... in the JS), kept between renders like the JS typed arrays.
 pub struct RenderScratch {
     fk: Vec<u8>,
@@ -262,7 +270,7 @@ impl Core {
         self.sm.splat_tree_shadow(&self.cloud, yaw);
         self.zb.copy_from_slice(&self.bg.zb);
         self.sidx.fill(-1);
-        self.occlusion.prep(yaw);
+        self.occlusion.prep(yaw, &self.ornaments);
         let cl = &self.cloud;
         for n in 0..cl.ns {
             let x = cl.x[n] as f64 * c - cl.z[n] as f64 * s;
@@ -489,7 +497,7 @@ impl Core {
         }
     }
 
-    /// `compose(yaw)`: base layers, tree, decorations (stubs), the star topper; bumps `version`.
+    /// `compose(yaw)`: base layers, tree, strings, ornaments, icicles, the star topper; bumps `version`. (User strands: Task 8.)
     pub fn compose(&mut self, yaw: f64) {
         self.sch.copy_from_slice(&self.bg.ch);
         self.sfg.copy_from_slice(&self.bg.fg);
@@ -502,10 +510,13 @@ impl Core {
         self.bulbs.clear();
         self.tinsel_cells.clear();
         self.glint_cells.clear();
+        self.orn_box.clear();
+        self.orn_vis.clear();
         self.render_tree(yaw);
         self.cur_kind = 1;
         self.draw_strings(yaw);
-        // drawUserStrands / drawOrnaments: Tasks 7-8
+        // drawUserStrands: Task 8
+        self.draw_ornaments(yaw);
         self.draw_icicles(yaw);
         // keep only the bulbs and tinsel cells that survived later decorations
         let (dkind, dz) = (&self.dkind, &self.dz);

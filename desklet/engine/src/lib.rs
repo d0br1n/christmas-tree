@@ -14,15 +14,19 @@ pub mod compose;
 pub mod consts;
 mod fdlibm_trig;
 pub mod jsmath;
+pub mod ornaments;
 pub mod state;
 pub mod strings;
 
 use ambient::{Flake, SkyStar};
 use background::{Background, ShadowMap, build_background};
 use cloud::{Cloud, Tier, build_cloud};
-use compose::{OrnOcclusion, RenderScratch, StarCell, build_star_template};
+use compose::{RenderScratch, StarCell, build_star_template};
+use std::collections::HashMap;
+
 use consts::N;
 use jsmath::Rng;
+use ornaments::{OrnOcclusion, Ornament, Sprite};
 use state::State;
 use strings::{Bulb, Glint, IcicleDef, StringDef, TinselCell, build_strings};
 
@@ -57,6 +61,12 @@ pub struct Core {
     pub bulbs: Vec<Bulb>,
     pub tinsel_cells: Vec<TinselCell>,
     pub glint_cells: Vec<Glint>,
+    /// The placed ornaments (`ornaments`) and the id the next one gets (`nextId`, starts at 1).
+    pub ornaments: Vec<Ornament>,
+    pub next_id: u32,
+    /// Per compose: the outline of every drawn ornament by id (`ornBox`) and its visibility (`ornVis`).
+    pub orn_box: HashMap<i32, Sprite>,
+    pub orn_vis: HashMap<u32, f64>,
     /// `curKind`: the decoration kind `dput` writes (1 = strings; ornaments use others).
     pub cur_kind: u8,
     // static grid (`sch`, `sfg`, `sbg`, `layer`) and per-view buffers
@@ -78,10 +88,15 @@ pub struct Core {
 }
 
 impl Core {
-    /// `create({seed})` without decorations: the sky stars and snow flakes draw from the shared `rng(seed)`
-    /// stream first, then the background (hill pines) continues it. Ornaments arrive with Task 7, so the
-    /// Core starts without them (strings and icicles are built here, as `buildCloud` does).
+    /// `create({seed})`: auto-decorated with the default 64 ornaments.
     pub fn new(seed: u32) -> Core {
+        Core::with_ornaments(seed, 64)
+    }
+
+    /// `create({seed, ornaments})`: the sky stars and snow flakes draw from the shared `rng(seed)` stream first,
+    /// then the background (hill pines) continues it. Strings and icicles are built here, as `buildCloud` does,
+    /// and `autoDecorate(ornaments)` runs last from its own stream.
+    pub fn with_ornaments(seed: u32, ornaments: u32) -> Core {
         let mut rng = Rng::new(seed as f64);
         let sky_stars = ambient::gen_sky_stars(&mut rng);
         let snow = ambient::gen_snow(&mut rng);
@@ -89,7 +104,7 @@ impl Core {
         let (tiers, cloud) = build_cloud(seed, state.messy);
         let (bg, sm) = build_background(&cloud, &mut rng);
         let (strings, icicle_defs) = build_strings(seed, state.messy, &tiers);
-        Core {
+        let mut core = Core {
             seed,
             state,
             tiers,
@@ -104,6 +119,10 @@ impl Core {
             bulbs: Vec::new(),
             tinsel_cells: Vec::new(),
             glint_cells: Vec::new(),
+            ornaments: Vec::new(),
+            next_id: 1,
+            orn_box: HashMap::new(),
+            orn_vis: HashMap::new(),
             cur_kind: 1,
             sch: vec![0; N],
             sfg: vec![0; N],
@@ -118,8 +137,10 @@ impl Core {
             composed_yaw: f64::NAN,
             version: 0,
             dirty: true,
-            occlusion: OrnOcclusion,
+            occlusion: OrnOcclusion::default(),
             scratch: RenderScratch::default(),
-        }
+        };
+        core.auto_decorate_n(ornaments as usize);
+        core
     }
 }

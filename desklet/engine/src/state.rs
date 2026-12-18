@@ -158,7 +158,7 @@ impl Core {
             (self.strings, self.icicle_defs) = build_strings(self.seed, self.state.messy, &tiers);
             self.tiers = tiers;
             self.cloud = cloud;
-            // reanchor(): re-seat the ornaments on the new tiers (Task 7; there are none yet)
+            self.reanchor();
             self.dirty = true;
         }
     }
