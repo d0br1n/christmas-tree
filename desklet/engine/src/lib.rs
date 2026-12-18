@@ -6,6 +6,7 @@
 
 mod arm_pow;
 mod arm_pow_data;
+pub mod background;
 pub mod cloud;
 pub mod color;
 pub mod consts;

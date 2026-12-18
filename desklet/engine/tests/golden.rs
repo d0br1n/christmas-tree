@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use serde_json::Value;
 
-use engine::{cloud, color, jsmath};
+use engine::{background, cloud, color, jsmath};
 
 // ====================================================================================== fixture loader
 
@@ -895,4 +895,62 @@ fn cloud_matches_js() {
     check_cloud("cloud_m0", 0.0);
     check_cloud("cloud_m30", 0.3);
     check_cloud("cloud_m90", 0.9);
+}
+
+// ====================================================================================== background
+
+fn f32_bits_diff(name: &str, got: &[f32], want: &[f32], errors: &mut Vec<String>) {
+    if got.len() != want.len() {
+        errors.push(format!("{name}: length got {} want {}", got.len(), want.len()));
+        return;
+    }
+    let bad: Vec<usize> = (0..got.len())
+        .filter(|&i| got[i].to_bits() != want[i].to_bits())
+        .collect();
+    if let Some(&i) = bad.first() {
+        errors.push(format!(
+            "{name}: {} elements differ, first at {i} (cell {},{}): got {:?} want {:?}",
+            bad.len(),
+            i % COLS,
+            i / COLS,
+            got[i],
+            want[i]
+        ));
+    }
+}
+
+fn check_background(name: &str) {
+    let fix = load(name);
+    let cp = fix.nth("background", 0);
+    let (want_ch, want_fg, want_bg) = (cp.u16s("bch"), cp.u32s("bfg"), cp.i32s("bbg"));
+    let want_layer = cp.u8s("blayer");
+    let f32s = |k: &str| cp.f32s(k);
+
+    // create() builds the background from the default (messy 0.3) cloud; the cloud_m90 scenario then does
+    // set({messy: 0.9}), which rebuilds only the cloud. So the expected background is the default one for both.
+    let (tiers, cloud) = cloud::build_cloud(2026, 0.3);
+    let (bgd, sm) = background::build_background(&cloud, &tiers, 2026);
+
+    let mut errors = Vec::new();
+    f32_bits_diff("smap", &sm.data, &f32s("smap"), &mut errors);
+    f32_bits_diff("bzb", &bgd.zb, &f32s("bzb"), &mut errors);
+    f32_bits_diff("bLIT", &bgd.lit, &f32s("bLIT"), &mut errors);
+    if bgd.layer != want_layer {
+        let n = (0..N).filter(|&i| bgd.layer[i] != want_layer[i]).count();
+        errors.push(format!("blayer: {n} cells differ"));
+    }
+    assert!(errors.is_empty(), "{name}: {}", errors.join("\n"));
+    assert_grid(
+        name,
+        "background",
+        GridRef::new(&bgd.ch, &bgd.fg, &bgd.bg),
+        GridRef::new(&want_ch, &want_fg, &want_bg),
+        Budget::EXACT,
+    );
+}
+
+#[test]
+fn background_matches_js() {
+    check_background("cloud_m30");
+    check_background("cloud_m90");
 }
