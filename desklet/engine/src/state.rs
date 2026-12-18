@@ -89,6 +89,21 @@ impl Default for State {
     }
 }
 
+/// `skyRate` of a patch: a known name, or `None` for anything else (an unknown name, a non-string), so that one bad
+/// value does not drop the other keys of the patch.
+fn lenient_sky_rate<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<SkyRate>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Raw {
+        Rate(SkyRate),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Option::<Raw>::deserialize(d)? {
+        Some(Raw::Rate(r)) => Some(r),
+        _ => None,
+    })
+}
+
 /// A partial update: every `Some` field is applied by `Core::set`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -109,6 +124,8 @@ pub struct StatePatch {
     pub tinsel_color: Option<String>,
     pub prehung_color: Option<String>,
     pub sky_events: Option<bool>,
+    /// An unknown rate name deserializes to `None` (JS: `if (!SKY_RATES[v]) continue`), the rest of the patch stands.
+    #[serde(deserialize_with = "lenient_sky_rate")]
     pub sky_rate: Option<SkyRate>,
     /// Rounded by `set`, at least 0.
     pub sky_loop: Option<f64>,

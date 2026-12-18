@@ -1890,8 +1890,20 @@ fn set_validates_like_js() {
     }
     core.set(patch(serde_json::json!({ "skyRate": "often" })));
     assert_eq!(core.state.sky_rate, engine::state::SkyRate::Often);
-    // an unknown rate does not even deserialize (JS: ignored); the typed enum keeps the old one
-    assert!(serde_json::from_value::<StatePatch>(serde_json::json!({ "skyRate": "weekly" })).is_err());
+    // an unknown rate is ignored on its own: the rest of the patch still applies
+    for bad in [
+        serde_json::json!("weekly"),
+        serde_json::json!(7),
+        serde_json::json!(null),
+    ] {
+        let yaw = core.state.yaw;
+        core.ensure(yaw);
+        core.set(patch(serde_json::json!({ "skyRate": bad, "snow": 0.25 })));
+        assert_eq!(core.state.sky_rate, engine::state::SkyRate::Often, "skyRate {bad}");
+        assert_eq!(core.state.snow, 0.25, "snow beside a bad skyRate {bad}");
+        assert!(!core.dirty, "a bad skyRate (and snow) must not dirty the compose");
+        core.set(patch(serde_json::json!({ "snow": 0.6 })));
+    }
     // skyLoop: round, at least 0; skyLoopFrom: round, at least -1e12
     core.set(patch(serde_json::json!({ "skyLoop": 239.6, "skyLoopFrom": -5e12 })));
     assert_eq!(
@@ -1909,4 +1921,43 @@ fn set_validates_like_js() {
     assert!(!core.dirty, "ignored values must not dirty the compose");
     core.set(patch(serde_json::json!({ "prehungColor": "red" })));
     assert!(core.dirty);
+}
+
+/// `ui.loop` / `ui.loopFrom` (and `state.skyLoop`): the clip wraps (`frame(f)` = `frame(f + L)`), fades the events
+/// near its seam, and the state's `skyLoop` does the same as the ui's. (The one loop frame in the golden `sky` scenario
+/// has no event in flight, so this is the only check of the clip beyond that.)
+#[test]
+fn loop_clip_wraps_and_fades_at_the_seam() {
+    let mut core = Core::new(2026);
+    let (a0, len) = (24200.0, 720.0); // 720 = 3 loops, so f and f + 720 are the same loop frame
+    let ui = Ui {
+        loop_len: Some(len),
+        loop_from: Some(a0),
+        ..Default::default()
+    };
+    // an aurora is up around 24219 (see the `sky` fixture)
+    let mid = core.frame(24219, Some(&ui)).clone();
+    let wrapped = core.frame(24219 + 720, Some(&ui)).clone();
+    assert!(mid.ch == wrapped.ch && mid.fg == wrapped.fg && mid.bg == wrapped.bg);
+    let free = core.frame(24219, None).clone();
+    assert!(
+        mid.ch != free.ch || mid.fg != free.fg,
+        "the clip's fade near its start changes the aurora"
+    );
+    // the state's skyLoop / skyLoopFrom give the same picture as the ui's
+    core.set(StatePatch {
+        sky_loop: Some(len),
+        sky_loop_from: Some(a0),
+        ..Default::default()
+    });
+    let from_state = core.frame(24219, None).clone();
+    assert!(from_state.ch == mid.ch && from_state.fg == mid.fg && from_state.bg == mid.bg);
+    // the very start of the loop is faded out: the aurora is gone
+    let quiet = Ui {
+        no_events: true,
+        ..Default::default()
+    };
+    let start = core.frame(24200, None).clone();
+    let none = core.frame(24200, Some(&quiet)).clone();
+    assert!(start.ch == none.ch && start.fg == none.fg && start.bg == none.bg);
 }

@@ -317,12 +317,24 @@ enum Event {
     Aurora(Aurora),
 }
 
+/// The slot indices `floor(lo / slot) ..= floor(hi / slot)` as the `f64`s the hashes take. The counter is an `i64`,
+/// so the loop ends whatever the frame (an `f64` counter stops advancing past 2^53).
+fn slots(lo: f64, hi: f64, slot: f64) -> impl Iterator<Item = f64> {
+    ((lo / slot).floor() as i64..=(hi / slot).floor() as i64).map(|k| k as f64)
+}
+
+/// The slots `skySchedule(f0, f1)` visits: from `floor(f0 / slot) - 1` while `k * slot < f1`.
+fn schedule_slots(f0: f64, f1: f64, slot: f64) -> impl Iterator<Item = f64> {
+    (((f0 / slot).floor() as i64).saturating_sub(1)..)
+        .take_while(move |&k| (k as f64) * slot < f1)
+        .map(|k| k as f64)
+}
+
 /// `autoEvents(fa, out, kinds)` with every kind on: the auto events whose lifetime touches absolute frame `fa`.
 fn auto_events(seed: i32, rate: SkyRate, fa: i64, out: &mut Vec<Event>) {
     let r = rates(rate);
     let fa = fa as f64;
-    let mut k = ((fa - 110.0) / r.m_slot).floor();
-    while k <= (fa / r.m_slot).floor() {
+    for k in slots(fa - 110.0, fa, r.m_slot) {
         if hs(seed, k, 1.0, 1.0, 0.0) < r.m_p {
             let st = k * r.m_slot + (hs(seed, k, 1.0, 2.0, 0.0) * r.m_slot).floor();
             out.push(Event::Meteor(meteor_from(
@@ -344,23 +356,18 @@ fn auto_events(seed: i32, rate: SkyRate, fa: i64, out: &mut Vec<Event>) {
                 )));
             }
         }
-        k += 1.0;
     }
-    let mut k = ((fa - 300.0) / r.s_slot).floor();
-    while k <= (fa / r.s_slot).floor() {
+    for k in slots(fa - 300.0, fa, r.s_slot) {
         if hs(seed, k, 2.0, 1.0, 0.0) < r.s_p {
             let st = k * r.s_slot + (hs(seed, k, 2.0, 2.0, 0.0) * (r.s_slot - 300.0)).floor();
             out.push(Event::Shower(shower_from(seed, k, 303.0, st as i64)));
         }
-        k += 1.0;
     }
-    let mut k = ((fa - 1150.0) / r.a_slot).floor();
-    while k <= (fa / r.a_slot).floor() {
+    for k in slots(fa - 1150.0, fa, r.a_slot) {
         if hs(seed, k, 3.0, 1.0, 0.0) < r.a_p {
             let st = k * r.a_slot + (hs(seed, k, 3.0, 2.0, 0.0) * (r.a_slot - 1150.0)).floor();
             out.push(Event::Aurora(aurora_from(seed, k, 404.0, st as i64)));
         }
-        k += 1.0;
     }
 }
 
@@ -453,8 +460,7 @@ impl Core {
         let r = rates(self.state.sky_rate);
         let (f0f, f1f) = (f0 as f64, f1 as f64);
         let mut out = Vec::new();
-        let mut k = (f0f / r.m_slot).floor() - 1.0;
-        while k * r.m_slot < f1f {
+        for k in schedule_slots(f0f, f1f, r.m_slot) {
             if hs(seed, k, 1.0, 1.0, 0.0) < r.m_p {
                 let st = k * r.m_slot + (hs(seed, k, 1.0, 2.0, 0.0) * r.m_slot).floor();
                 out.push(SkyEventInfo {
@@ -472,10 +478,8 @@ impl Core {
                     });
                 }
             }
-            k += 1.0;
         }
-        let mut k = (f0f / r.s_slot).floor() - 1.0;
-        while k * r.s_slot < f1f {
+        for k in schedule_slots(f0f, f1f, r.s_slot) {
             if hs(seed, k, 2.0, 1.0, 0.0) < r.s_p {
                 let st = k * r.s_slot + (hs(seed, k, 2.0, 2.0, 0.0) * (r.s_slot - 300.0)).floor();
                 let e = shower_from(seed, k, 303.0, st as i64);
@@ -486,10 +490,8 @@ impl Core {
                     meteors: Some(e.ms.len()),
                 });
             }
-            k += 1.0;
         }
-        let mut k = (f0f / r.a_slot).floor() - 1.0;
-        while k * r.a_slot < f1f {
+        for k in schedule_slots(f0f, f1f, r.a_slot) {
             if hs(seed, k, 3.0, 1.0, 0.0) < r.a_p {
                 let st = k * r.a_slot + (hs(seed, k, 3.0, 2.0, 0.0) * (r.a_slot - 1150.0)).floor();
                 let e = aurora_from(seed, k, 404.0, st as i64);
@@ -500,7 +502,6 @@ impl Core {
                     meteors: None,
                 });
             }
-            k += 1.0;
         }
         out.retain(|e| e.start >= f0 && e.start < f1);
         out.sort_by_key(|e| e.start); // stable, like Array.prototype.sort
