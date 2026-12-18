@@ -175,7 +175,10 @@ prototype's `loop()`.
 - **When.** Written on each change, debounced to about 1 s, and on quit.
 - **Positions.** Ornament anchors and strand points are stored in tree-local space, which is how the
   engine already holds them.
-- **Window.** The desklet position and the *Spin slowly* state are saved too.
+- **Window.** The desklet position is saved too.
+- **Spin.** The *Spin slowly* on/off state is saved, whether it was set from the right-click menu or
+  from the decorator, and restored at login (the user asked for this). The default before anything
+  is saved is off.
 - **Format.** The file has a `version` field. If a file can't be read, it is renamed to
   `tree.json.bad` and the app starts with the default tree.
 
