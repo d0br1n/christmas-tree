@@ -1422,6 +1422,8 @@ fn ui_from_args(ui: &Value) -> Option<Ui> {
         hover: ui["hover"].as_u64().unwrap_or(0) as u32,
         brush,
         no_events: ui["noEvents"].as_bool().unwrap_or(false),
+        loop_len: ui["loop"].as_f64(),
+        loop_from: ui["loopFrom"].as_f64(),
     })
 }
 
@@ -1566,45 +1568,35 @@ fn check_frame(name: &str, core: &mut Core, cp: &Checkpoint, n: usize) {
     assert_eq!(fr.yaw, cp.data["yaw"].as_f64().unwrap(), "{name}/{label}: yaw");
 }
 
-/// Replay `name` and check every `frame` (and `static`) checkpoint whose `skyEvents` is off. Frames with the sky
-/// events on wait for Task 10; they are counted, so the number of deferred frames is part of the assertion.
-/// Returns (frames checked, statics checked, sky frames deferred, other checkpoints skipped by kind).
-fn run_frame_scenario(name: &str, skip: &[&str]) -> (usize, usize, usize, usize) {
-    let (mut frames, mut statics, mut sky) = (0, 0, 0);
+/// Replay `name` and check every `frame` and `static` checkpoint (sky events are drawn now, whatever the setting).
+/// Returns (frames checked, statics checked, other checkpoints skipped by kind).
+fn run_frame_scenario(name: &str, skip: &[&str]) -> (usize, usize, usize) {
+    let (mut frames, mut statics) = (0, 0);
     let skipped = replay(name, skip, |core, cp, n| match cp.what.as_str() {
         "static" => {
             check_static(name, &format!("static{n}"), core, cp, Budget::EXACT);
             statics += 1;
         }
-        "frame" if core.state.sky_events => sky += 1,
         "frame" => {
             check_frame(name, core, cp, n);
             frames += 1;
         }
         other => panic!("{name}: unexpected checkpoint kind {other}"),
     });
-    (frames, statics, sky, skipped)
+    (frames, statics, skipped)
 }
 
 #[test]
 fn frames_match_js() {
     // sky events off everywhere here; the checkpoint kinds that other tests own are skipped by kind
-    assert_eq!(run_frame_scenario("default", &[]), (4, 1, 0, 0));
-    assert_eq!(run_frame_scenario("lightsnow", &[]), (45, 0, 0, 0));
-    assert_eq!(run_frame_scenario("strands", &["brush"]), (10, 4, 0, 60));
-    assert_eq!(run_frame_scenario("custom_orn", &["pick"]), (1, 4, 0, 9));
-    assert_eq!(run_frame_scenario("seed7", &[]), (2, 2, 0, 0));
+    assert_eq!(run_frame_scenario("default", &[]), (4, 1, 0));
+    assert_eq!(run_frame_scenario("lightsnow", &[]), (45, 0, 0));
+    assert_eq!(run_frame_scenario("strands", &["brush"]), (10, 4, 60));
+    assert_eq!(run_frame_scenario("custom_orn", &["pick"]), (1, 4, 9));
+    assert_eq!(run_frame_scenario("seed7", &[]), (2, 2, 0));
 }
 
-/// `bigclock` runs absolute frames of ~3.6e10 (i64, JS `%` wrap); only the two frames after `skyEvents: false`
-/// are sky-free: the other seven wait for Task 10.
-#[test]
-fn bigclock_sky_off_frames_match_js() {
-    assert_eq!(run_frame_scenario("bigclock", &["schedule"]), (2, 0, 7, 2));
-}
-
-/// Check every frame of `name` whatever the sky-event setting (the hook is a no-op until Task 10, so this is only
-/// valid where no event is active at the frame: the JS picture then equals the sky-free one). Returns the count.
+/// Check every frame of `name`. Returns the count.
 fn run_all_frames(name: &str, skip: &[&str]) -> usize {
     let mut frames = 0;
     replay(name, skip, |core, cp, n| {
@@ -1615,9 +1607,8 @@ fn run_all_frames(name: &str, skip: &[&str]) -> usize {
 }
 
 /// Selection / hover rings, the brush cursor in every shape (tinsel, lights, clipped at an edge, with a selection)
-/// and a spinning tree. These scenarios run with the sky events on, which Task 10 draws; the frames here (the ui
-/// ones at 21 and 33, `spin` at 0 / 9 / 120 / 249) have no event in flight, so the JS picture is event-free and the
-/// exact comparison is already meaningful. Task 10 keeps them as regression checks.
+/// and a spinning tree. These scenarios run with the sky events on; the frames here (the ui ones at 21 and 33,
+/// `spin` at 0 / 9 / 120 / 249) have no event in flight.
 #[test]
 fn ui_overlays_and_spin_match_js() {
     assert_eq!(run_all_frames("ui", &["static"]), 9);
@@ -1628,15 +1619,6 @@ fn ui_overlays_and_spin_match_js() {
     });
     assert_eq!((statics, skipped), (1, 9));
     assert_eq!(run_all_frames("spin", &[]), 4);
-}
-
-/// The `sky` scenario (events, triggers, loops) is Task 10's: every one of its 29 frames is deferred.
-#[test]
-fn sky_scenario_frames_are_deferred_to_task_10() {
-    let skipped = replay("sky", &["frame", "schedule"], |_, cp, _| {
-        panic!("unexpected {}", cp.what)
-    });
-    assert_eq!(skipped, 29 + 3);
 }
 
 fn frames_equal(a: &Frame, b: &Frame) -> bool {
@@ -1671,7 +1653,7 @@ fn ui_never_leaks() {
             color: "red".into(),
             width: 5,
         }),
-        no_events: false,
+        ..Default::default()
     };
     let with_ui = core.frame(33, Some(&ui)).clone();
     assert!(!frames_equal(&before, &with_ui), "the ui overlay must draw something");
@@ -1718,4 +1700,213 @@ fn yaw_at_wraps_like_js() {
     assert_eq!(core.yaw_at(-1), core.yaw_at(239));
     assert_eq!(core.yaw_at(240 + 17), core.yaw_at(17));
     assert_eq!(core.yaw_at(120), 0.5 + std::f64::consts::TAU * 120.0 / 240.0);
+}
+
+// ---------------------------------------------------------------------------------------- sky events
+
+use engine::sky::{SkyEventInfo, SkyKind};
+
+/// The checkpoints of `name` that the JS draws with manual `skyTriggers` (not ported): every checkpoint from the
+/// `set` that gives `skyTriggers` entries up to (not including) the `set` that resets it to `[]`.
+/// Returns the checkpoint numbers.
+fn trigger_window(name: &str) -> std::ops::Range<usize> {
+    let sc = scenario(name);
+    let (mut cps, mut first, mut last) = (0usize, None, None);
+    for step in sc["steps"].as_array().expect("steps") {
+        if let Some(set) = step.get("set") {
+            match set.get("skyTriggers").and_then(Value::as_array) {
+                Some(t) if t.is_empty() => last = last.or(Some(cps)),
+                Some(_) => first = first.or(Some(cps)),
+                None => {}
+            }
+        }
+        if step.get("checkpoint").is_some() {
+            cps += 1;
+        }
+    }
+    match (first, last) {
+        (Some(f), Some(l)) => f..l,
+        (None, None) => 0..0,
+        other => panic!("{name}: unbalanced skyTriggers {other:?}"),
+    }
+}
+
+/// Every frame of `sky` and `bigclock` (all three rates, aurora / shower / meteor frames, `noEvents`, a loop clip,
+/// frames at 3.6e10) at `Budget::EXACT`: grid, touched order, glows, sprites. The frames drawn with manual triggers
+/// in JS (`sky` checkpoints 21..=29, between the `skyTriggers` set and its reset) are skipped, counted.
+#[test]
+fn sky_frames_match_js() {
+    let (mut checked, mut skipped_triggers, mut with_events) = (0, 0, 0);
+    let window = trigger_window("sky");
+    assert_eq!(window, 21..30, "the skyTriggers window of the sky scenario");
+    let skipped = replay("sky", &["schedule"], |core, cp, n| {
+        if window.contains(&n) {
+            skipped_triggers += 1;
+            return;
+        }
+        check_frame("sky", core, cp, n);
+        checked += 1;
+        // the fixture is not an event-free picture: drawing with `noEvents` gives a different grid
+        let fi = cp.args["index"].as_i64().unwrap();
+        let quiet = Ui {
+            no_events: true,
+            ..Default::default()
+        };
+        if core.frame(fi, Some(&quiet)).ch != cp.u16s("ch") {
+            with_events += 1;
+        }
+    });
+    assert_eq!((checked, skipped_triggers, skipped), (20, 9, 3));
+    assert_eq!(with_events, 18, "frames of the sky scenario that show an event");
+    assert_eq!(trigger_window("bigclock"), 0..0);
+    let (mut checked, mut statics) = (0, 0);
+    let skipped = replay("bigclock", &["schedule"], |core, cp, n| match cp.what.as_str() {
+        "frame" => {
+            check_frame("bigclock", core, cp, n);
+            checked += 1;
+        }
+        _ => {
+            check_static("bigclock", &format!("static{n}"), core, cp, Budget::EXACT);
+            statics += 1;
+        }
+    });
+    assert_eq!((checked, statics, skipped), (9, 0, 2));
+}
+
+fn schedule_from_json(data: &Value) -> Vec<SkyEventInfo> {
+    data.as_array()
+        .expect("schedule array")
+        .iter()
+        .map(|e| SkyEventInfo {
+            kind: match e["type"].as_str() {
+                Some("meteor") => SkyKind::Meteor,
+                Some("shower") => SkyKind::Shower,
+                Some("aurora") => SkyKind::Aurora,
+                other => panic!("schedule type {other:?}"),
+            },
+            start: e["start"].as_i64().expect("start"),
+            dur: e.get("dur").map(|d| d.as_i64().expect("dur")),
+            meteors: e.get("meteors").map(|m| m.as_u64().expect("meteors") as usize),
+        })
+        .collect()
+}
+
+/// `skySchedule(f0, f1)` checkpoints of `sky` (three rates) and `bigclock` (f0 ~ 3.6e10): the same events, starts,
+/// durations and meteor counts, in the same order.
+#[test]
+fn sky_schedule_matches_js() {
+    let mut n = 0;
+    for name in ["sky", "bigclock"] {
+        replay(name, &["frame"], |core, cp, k| {
+            assert_eq!(cp.what, "schedule");
+            let (f0, f1) = (cp.args["f0"].as_i64().unwrap(), cp.args["f1"].as_i64().unwrap());
+            let want = schedule_from_json(&cp.data);
+            let got = core.sky_schedule(f0, f1);
+            assert!(!want.is_empty(), "{name}#{k}: an empty schedule proves nothing");
+            assert_eq!(got.len(), want.len(), "{name}#{k}: event count");
+            for (j, (g, w)) in got.iter().zip(&want).enumerate() {
+                assert_eq!(g, w, "{name}#{k}: event {j}");
+            }
+            n += 1;
+        });
+    }
+    assert_eq!(n, 5);
+}
+
+/// Frames at absolute index ~3e9 neither panic nor change the sky-free picture (the loop is a pure mod 240).
+#[test]
+fn huge_frame_index_is_fine() {
+    let mut core = Core::new(2026);
+    core.set(StatePatch {
+        sky_events: Some(false),
+        ..Default::default()
+    });
+    let base = core.frame(0, None).clone();
+    for fi in [3_000_000_000i64, 3_000_000_000 + 240, 36_000_000_000, -3_000_000_000] {
+        let f = core.frame(fi, None);
+        assert_eq!(
+            (&f.ch, &f.fg, &f.bg),
+            (&base.ch, &base.fg, &base.bg),
+            "frame({fi}) base layer"
+        );
+    }
+    // sky on: the events are all hashed from a wrapped i32; nothing panics or overflows
+    core.set(StatePatch {
+        sky_events: Some(true),
+        sky_rate: Some(engine::state::SkyRate::Often),
+        ..Default::default()
+    });
+    for fi in [
+        3_000_000_000i64,
+        3_000_000_000 + 240,
+        36_000_000_000,
+        1_000_000_000_000,
+        -3_000_000_000,
+    ] {
+        core.frame(fi, None);
+        core.sky_schedule(fi, fi + 5000);
+    }
+}
+
+/// `set` validates like JS: bad colours are ignored, `tinselWidth` is rounded and clamped, unknown names ignored.
+#[test]
+fn set_validates_like_js() {
+    fn patch(v: serde_json::Value) -> StatePatch {
+        serde_json::from_value(v).expect("patch")
+    }
+    let mut core = Core::new(2026);
+    for (input, want) in [("banana", "#4fc3ff"), ("#12345", "#4fc3ff"), ("#A0F", "#aa00ff")] {
+        core.set(patch(serde_json::json!({ "tinselColor": input })));
+        assert_eq!(core.state.tinsel_color, want, "tinselColor {input}");
+    }
+    core.set(patch(serde_json::json!({ "tinselColor": "  #FFaa00 " })));
+    assert_eq!(core.state.tinsel_color, "#ffaa00");
+    for (input, want) in [
+        (serde_json::json!(0), 1),
+        (serde_json::json!(9), 5),
+        (serde_json::json!(42), 5),
+        (serde_json::json!(-1), 1),
+        (serde_json::json!(2.6), 3),
+        (serde_json::json!(2.5), 3),
+        (serde_json::json!(0.4), 1),
+        (serde_json::json!(4), 4),
+    ] {
+        core.set(patch(serde_json::json!({ "tinselWidth": input })));
+        assert_eq!(core.state.tinsel_width, want, "tinselWidth {input}");
+    }
+    // prehungColor: classic, a preset name or a hex (normalised); anything else ignored
+    for (input, want) in [
+        ("gold", "gold"),
+        ("constructor", "gold"),
+        ("banana", "gold"),
+        ("#F00", "#ff0000"),
+        ("#12", "#ff0000"),
+        ("silver", "silver"),
+        ("classic", "classic"),
+        ("toString", "classic"),
+    ] {
+        core.set(patch(serde_json::json!({ "prehungColor": input })));
+        assert_eq!(core.state.prehung_color, want, "prehungColor {input}");
+    }
+    core.set(patch(serde_json::json!({ "skyRate": "often" })));
+    assert_eq!(core.state.sky_rate, engine::state::SkyRate::Often);
+    // an unknown rate does not even deserialize (JS: ignored); the typed enum keeps the old one
+    assert!(serde_json::from_value::<StatePatch>(serde_json::json!({ "skyRate": "weekly" })).is_err());
+    // skyLoop: round, at least 0; skyLoopFrom: round, at least -1e12
+    core.set(patch(serde_json::json!({ "skyLoop": 239.6, "skyLoopFrom": -5e12 })));
+    assert_eq!(
+        (core.state.sky_loop, core.state.sky_loop_from),
+        (240, -1_000_000_000_000)
+    );
+    core.set(patch(serde_json::json!({ "skyLoop": -4, "skyLoopFrom": 12.4 })));
+    assert_eq!((core.state.sky_loop, core.state.sky_loop_from), (0, 12));
+    // a changed prehung colour / tinsel width recomposes; an invalid one does not
+    let yaw = core.state.yaw;
+    core.ensure(yaw);
+    core.set(patch(
+        serde_json::json!({ "prehungColor": "banana", "tinselColor": "nope" }),
+    ));
+    assert!(!core.dirty, "ignored values must not dirty the compose");
+    core.set(patch(serde_json::json!({ "prehungColor": "red" })));
+    assert!(core.dirty);
 }

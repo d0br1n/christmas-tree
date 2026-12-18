@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::Core;
 use crate::cloud::build_cloud;
-use crate::strings::build_strings;
+use crate::color::norm_hex;
+use crate::jsmath::{clamp, js_max, js_round};
+use crate::strings::{build_strings, tinsel_preset};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -102,13 +104,16 @@ pub struct StatePatch {
     pub tinsel: Option<bool>,
     pub icicles: Option<bool>,
     pub strung: Option<bool>,
-    pub tinsel_width: Option<u8>,
+    /// Any JSON number: `set` rounds and clamps it to 1..=5 (`0`, `NaN`-like and negative values give 1).
+    pub tinsel_width: Option<f64>,
     pub tinsel_color: Option<String>,
     pub prehung_color: Option<String>,
     pub sky_events: Option<bool>,
     pub sky_rate: Option<SkyRate>,
-    pub sky_loop: Option<i64>,
-    pub sky_loop_from: Option<i64>,
+    /// Rounded by `set`, at least 0.
+    pub sky_loop: Option<f64>,
+    /// Rounded by `set`, at least -1e12.
+    pub sky_loop_from: Option<f64>,
 }
 
 /// Assign `new` to `*slot` when it differs; true if it changed (`if (state[k] === v) continue; state[k] = v`).
@@ -122,11 +127,36 @@ fn assign<T: PartialEq>(slot: &mut T, new: Option<T>) -> bool {
     }
 }
 
+/// `Math.round(+v) || 0`, then `Math.max(floor, ..)`: the `skyLoop` / `skyLoopFrom` rule (the lower bounds are
+/// exactly representable, so the result is an exact integer in `i64`).
+fn sky_loop_value(v: f64, floor: f64) -> i64 {
+    js_max(floor, js_round(v)) as i64
+}
+
 impl Core {
-    /// `set(patch)` without validation (Task 10 adds the JS value checks): changed fields are stored;
-    /// `yaw`, `tinsel`, `icicles`, `strung`, `tinselWidth` and `prehungColor` mark the composed grids dirty, and a
-    /// changed `messy` rebuilds the cloud (not the background) and re-anchors the ornaments.
+    /// `set(patch)` with the JS validation: `tinselWidth` is rounded and clamped to 1..=5 (`|| 1`), a bad
+    /// `tinselColor` / `prehungColor` (not a preset name or a `#rgb` / `#rrggbb` hex) is ignored and a valid hex is
+    /// normalised, `skyLoop` / `skyLoopFrom` are rounded and bounded below. (Unknown enum names never get here:
+    /// they fail to deserialize.) Changed fields are stored; `yaw`, `tinsel`, `icicles`, `strung`, `tinselWidth` and
+    /// `prehungColor` mark the composed grids dirty, and a changed `messy` rebuilds the cloud (not the background)
+    /// and re-anchors the ornaments.
     pub fn set(&mut self, p: StatePatch) {
+        let tinsel_width = p.tinsel_width.map(|v| {
+            let r = js_round(v);
+            clamp(if r == 0.0 || r.is_nan() { 1.0 } else { r }, 1.0, 5.0) as u8
+        });
+        let tinsel_color = p.tinsel_color.as_deref().and_then(norm_hex);
+        // 'classic', a preset, or a hex (normalised). Not `TINSEL_COLS[v]` on a plain object: names like
+        // `constructor` are not presets.
+        let prehung_color = p.prehung_color.as_deref().and_then(|v| {
+            if v == "classic" || tinsel_preset(v).is_some() {
+                Some(v.to_string())
+            } else {
+                norm_hex(v)
+            }
+        });
+        let sky_loop = p.sky_loop.map(|v| sky_loop_value(v, 0.0));
+        let sky_loop_from = p.sky_loop_from.map(|v| sky_loop_value(v, -1e12));
         let s = &mut self.state;
         let mut dirty = false;
         let mut rebuild = false;
@@ -142,13 +172,13 @@ impl Core {
         dirty |= assign(&mut s.tinsel, p.tinsel);
         dirty |= assign(&mut s.icicles, p.icicles);
         dirty |= assign(&mut s.strung, p.strung);
-        dirty |= assign(&mut s.tinsel_width, p.tinsel_width);
-        assign(&mut s.tinsel_color, p.tinsel_color);
-        dirty |= assign(&mut s.prehung_color, p.prehung_color);
+        dirty |= assign(&mut s.tinsel_width, tinsel_width);
+        assign(&mut s.tinsel_color, tinsel_color);
+        dirty |= assign(&mut s.prehung_color, prehung_color);
         assign(&mut s.sky_events, p.sky_events);
         assign(&mut s.sky_rate, p.sky_rate);
-        assign(&mut s.sky_loop, p.sky_loop);
-        assign(&mut s.sky_loop_from, p.sky_loop_from);
+        assign(&mut s.sky_loop, sky_loop);
+        assign(&mut s.sky_loop_from, sky_loop_from);
         if dirty {
             self.dirty = true;
         }
@@ -176,10 +206,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(p.messy, Some(0.8));
-        assert_eq!(p.tinsel_width, Some(3));
+        assert_eq!(p.tinsel_width, Some(3.0));
         assert_eq!(p.light_mode, Some(LightMode::Chase));
         assert_eq!(p.sky_rate, Some(SkyRate::Often));
-        assert_eq!(p.sky_loop, Some(240));
+        assert_eq!(p.sky_loop, Some(240.0));
         assert_eq!(p.prehung_color.as_deref(), Some("#000000"));
         assert_eq!(p.yaw, None);
     }

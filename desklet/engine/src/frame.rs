@@ -5,8 +5,7 @@
 //! star topper's sweep and rays, the UI's hover / selection rings and the painting brush cursor, then the near
 //! snow as off-grid sprites. It is a pure function of (state, absolute frame, ui) apart from the reused buffers.
 //!
-//! The sky events (shooting stars, showers, aurora) draw between the sky stars and the snow; that call is the
-//! [`Core::draw_sky_events`] hook, a no-op until Task 10.
+//! The sky events (shooting stars, showers, aurora, see [`crate::sky`]) draw between the sky stars and the snow.
 //!
 //! `Core::frame` hands out a borrowed [`Frame`] whose grids live in buffers reused between calls, like the JS
 //! `ach` / `afg` / `abg`. Only the cells a frame touched are restored on the next call.
@@ -20,6 +19,7 @@ use crate::compose::{BOLD, STAR_CX, STAR_CY, STAR_R, dir_glyph};
 use crate::consts::{ASP, COLS, FPS, N, NFRAMES, PERIOD, ROWS, TAU};
 use crate::jsmath::{clamp, cos, hash, js_max, js_min, js_round, mix, mix3, pow, sin, smooth};
 use crate::ornaments::Sprite;
+use crate::sky::SkyScratch;
 use crate::state::LightMode;
 use crate::strands::StrandKind;
 use crate::strings::{Bulb, Pattern, bulb_color};
@@ -61,8 +61,12 @@ pub struct Ui {
     pub hover: u32,
     /// The painting cursor: the brush profile of `kind` / `color` / `width` stamped at the pointer cell.
     pub brush: Option<BrushAt>,
-    /// Suppress the sky events (Task 10 reads it).
+    /// Suppress the sky events.
     pub no_events: bool,
+    /// `ui.loop`: clip the sky events to a loop of this many frames (0 / `None`: the state's `sky_loop`).
+    pub loop_len: Option<f64>,
+    /// `ui.loopFrom`: the first frame of that loop (`None`: the state's `sky_loop_from`).
+    pub loop_from: Option<f64>,
 }
 
 /// The brush cursor (`ui.brush`): pointer position in cells and the brush it paints with.
@@ -98,6 +102,8 @@ pub(crate) struct FrameScratch {
     ground_glints: Option<Vec<GroundGlint>>,
     /// The compose `version` the buffers were last copied from the static layer for.
     version: Option<u32>,
+    /// The aurora's accumulators.
+    sky: SkyScratch,
 }
 
 /// `BRUSH_BACK`: the dark backing of a brush cursor cell.
@@ -242,12 +248,16 @@ impl Core {
         }
     }
 
-    /// `drawSkyEvents(fa, ui)`: shooting stars, star showers and the aurora, a pure function of the absolute frame.
-    /// The hook is a no-op until Task 10; it runs where the JS does (after the sky stars, before the snow).
-    fn draw_sky_events(&self, _cv: &mut Canvas, _fa: i64, _ui: Option<&Ui>) {}
+    /// `drawSkyEvents(fa, ui)`: shooting stars, star showers and the aurora, a pure function of the absolute frame
+    /// (see [`Core::draw_sky`]); it runs where the JS does (after the sky stars, before the snow).
+    fn draw_sky_events(&self, cv: &mut Canvas, fa: i64, ui: Option<&Ui>) {
+        let mut sky = std::mem::take(&mut cv.s.sky);
+        self.draw_sky(cv, fa, ui, &mut sky);
+        cv.s.sky = sky;
+    }
 
     /// `frame(fi, ui)`: render the animated frame for absolute frame `fi` (any `i64`: the loop wraps with a
-    /// negative-safe `mod NFRAMES`, sky events would use `fi` itself). The result borrows buffers that the next call
+    /// negative-safe `mod NFRAMES`, the sky events use `fi` itself). The result borrows buffers that the next call
     /// reuses.
     pub fn frame(&mut self, fi: i64, ui: Option<&Ui>) -> &Frame {
         let fa = fi;

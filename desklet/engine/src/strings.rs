@@ -335,7 +335,7 @@ const TINSEL_COLS: [(&str, [f64; 3]); 4] = [
     ("green", hex_const("#6be38f")),
 ];
 
-fn tinsel_preset(name: &str) -> Option<[f64; 3]> {
+pub(crate) fn tinsel_preset(name: &str) -> Option<[f64; 3]> {
     TINSEL_COLS.iter().find(|(n, _)| *n == name).map(|(_, c)| *c)
 }
 

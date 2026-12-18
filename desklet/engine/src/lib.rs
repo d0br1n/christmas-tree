@@ -16,6 +16,7 @@ mod fdlibm_trig;
 pub mod frame;
 pub mod jsmath;
 pub mod ornaments;
+pub mod sky;
 pub mod state;
 pub mod strands;
 pub mod strings;
@@ -25,6 +26,7 @@ use background::{Background, ShadowMap, build_background};
 use cloud::{Cloud, Tier, build_cloud};
 use compose::{RenderScratch, StarCell, build_star_template};
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use consts::N;
 use jsmath::Rng;
@@ -89,6 +91,8 @@ pub struct Core {
     pub composed_yaw: f64,
     pub version: u32,
     pub dirty: bool,
+    /// `groundTint`: the sparse set of snow / hill glyph cells the aurora tints (built on first use).
+    pub(crate) ground_tint: OnceLock<Vec<u32>>,
     pub(crate) occlusion: OrnOcclusion,
     pub(crate) scratch: RenderScratch,
     /// The animated frame handed out by `frame()` and its reusable working buffers (the JS `ach`/`afg`/`abg`, ...).
@@ -148,6 +152,7 @@ impl Core {
             composed_yaw: f64::NAN,
             version: 0,
             dirty: true,
+            ground_tint: OnceLock::new(),
             occlusion: OrnOcclusion::default(),
             scratch: RenderScratch::default(),
             frame_out: frame::Frame::default(),
