@@ -7,8 +7,11 @@ publish = false
 [dependencies]
 # permissive (Apache-2.0): outline rasteriser + TrueType parser for the embedded fonts
 ab_glyph = "0.2"
+engine = { path = "../engine" }
 
 [dev-dependencies]
 flate2 = "1"
 base64 = "0.22"
 serde_json = "1"
+# permissive (MIT/Apache-2.0): the `render_png` example
+png = "0.17"
