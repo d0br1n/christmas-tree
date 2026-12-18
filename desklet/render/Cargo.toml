@@ -1,0 +1,14 @@
+[package]
+name = "render"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# permissive (Apache-2.0): outline rasteriser + TrueType parser for the embedded fonts
+ab_glyph = "0.2"
+
+[dev-dependencies]
+flate2 = "1"
+base64 = "0.22"
+serde_json = "1"
