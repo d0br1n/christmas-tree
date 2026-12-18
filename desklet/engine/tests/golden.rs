@@ -191,6 +191,13 @@ pub fn diff_grids(got: GridRef, want: GridRef, budget: Budget) -> Diff {
     assert_eq!(got.len(), want.len(), "grid sizes differ");
     assert!(got.fg.len() == got.len() && got.bg.len() == got.len(), "got: ch/fg/bg lengths differ");
     assert!(want.fg.len() == want.len() && want.bg.len() == want.len(), "want: ch/fg/bg lengths differ");
+    assert_eq!(got.cols, want.cols, "grids have different column counts");
+    assert!(got.cols > 0 && got.len() % got.cols == 0, "grid length {} is not a multiple of cols {}", got.len(), got.cols);
+    for (who, g) in [("got", got), ("want", want)] {
+        if let Some(m) = g.decor {
+            assert_eq!(m.len(), g.len(), "{who}: decor mask has {} cells but the grid has {}", m.len(), g.len());
+        }
+    }
     let mut d = Diff::default();
     for i in 0..got.len() {
         let bold_differs = (got.fg[i] ^ want.fg[i]) & 0x100_0000 != 0;
@@ -357,6 +364,63 @@ fn assert_grid_writes_diff_image_on_failure() {
     let r = std::panic::catch_unwind(|| assert_grid("selftest", "fail", got, want, Budget::EXACT));
     assert!(r.is_err(), "EXACT must fail on a differing cell");
     assert!(diff_dir().join("selftest-fail.png").exists());
+}
+
+/// A COLSxROWS grid of one glyph for the SPEC-boundary tests.
+fn full_grid(ch: u16) -> (Vec<u16>, Vec<u32>, Vec<i32>) {
+    (vec![ch; N], vec![0x336699; N], vec![-1; N])
+}
+
+/// Run `assert_grid` on the standard grid where the first `n` cells have a different glyph; true when it passed.
+fn spec_with_differing_cells(n: usize, label: &str) -> bool {
+    let (c, f, b) = full_grid(65);
+    let want = GridRef::new(&c, &f, &b);
+    let mut c2 = c.clone();
+    c2[..n].fill(66);
+    let got = GridRef::new(&c2, &f, &b);
+    std::panic::catch_unwind(|| assert_grid("selftest", label, got, want, Budget::SPEC)).is_ok()
+}
+
+#[test]
+fn assert_grid_spec_boundary_is_32_cells_of_16000() {
+    assert!(spec_with_differing_cells(32, "boundary-32"), "32 of 16,000 differing cells must pass SPEC");
+    assert!(!spec_with_differing_cells(33, "boundary-33"), "33 of 16,000 differing cells must fail SPEC");
+}
+
+#[test]
+fn assert_grid_strict_decor_fails_a_missing_decoration_cell() {
+    let (c, f, b) = full_grid(65);
+    let mut decor = vec![false; N];
+    decor[1234] = true;
+    // the expected grid has a decoration glyph that the actual grid lacks
+    let mut c_want = c.clone();
+    c_want[1234] = 79;
+    let want = GridRef::new(&c_want, &f, &b).with_decor(&decor);
+    let got = GridRef::new(&c, &f, &b);
+    // one cell is well inside the 32-cell allowance, but it is a decoration cell
+    let strict = std::panic::catch_unwind(|| assert_grid("selftest", "decor-missing", got, want, Budget::SPEC));
+    assert!(strict.is_err(), "a missing decoration cell must fail under strict_decor");
+    let lenient = Budget { strict_decor: false, ..Budget::SPEC };
+    assert_grid("selftest", "decor-lenient", got, want, lenient);
+}
+
+#[test]
+#[should_panic(expected = "decor mask has 10 cells")]
+fn diff_grids_rejects_a_decor_mask_of_the_wrong_size() {
+    let (c, f, b) = full_grid(65);
+    let short = vec![false; 10];
+    let want = GridRef::new(&c, &f, &b);
+    let got = GridRef::new(&c, &f, &b).with_decor(&short);
+    diff_grids(got, want, Budget::EXACT);
+}
+
+#[test]
+#[should_panic(expected = "different column counts")]
+fn diff_grids_rejects_different_column_counts() {
+    let (c, f, b) = full_grid(65);
+    let want = GridRef::new(&c, &f, &b);
+    let got = GridRef { cols: 80, ..want };
+    diff_grids(got, want, Budget::EXACT);
 }
 
 // ====================================================================================== helpers_match_js
