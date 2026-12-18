@@ -790,7 +790,7 @@ impl Core {
             None => to_int32(self.state.sky_loop_from as f64) as i64,
         };
         let t = if loop_l > 0 {
-            a0.wrapping_add((fa - a0).rem_euclid(loop_l))
+            a0.saturating_add(fa.saturating_sub(a0).rem_euclid(loop_l))
         } else {
             fa
         };
@@ -799,9 +799,14 @@ impl Core {
         if self.state.sky_events {
             auto_events(seed, self.state.sky_rate, t, &mut evs);
         }
-        let in_clip = |s: i64, d: i64| loop_l <= 0 || (s >= a0 && s + d <= a0 + loop_l);
+        let in_clip = |s: i64, d: i64| loop_l <= 0 || (s >= a0 && s.saturating_add(d) <= a0.saturating_add(loop_l));
         let clip_env = if loop_l > 0 {
-            smooth(0.0, 30.0, (t - a0) as f64) * smooth(0.0, 30.0, (a0 + loop_l - 1 - t) as f64)
+            smooth(0.0, 30.0, t.saturating_sub(a0) as f64)
+                * smooth(
+                    0.0,
+                    30.0,
+                    a0.saturating_add(loop_l).saturating_sub(1).saturating_sub(t) as f64,
+                )
         } else {
             1.0
         };

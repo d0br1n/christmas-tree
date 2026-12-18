@@ -1846,6 +1846,28 @@ fn huge_frame_index_is_fine() {
         core.frame(fi, None);
         core.sky_schedule(fi, fi + 5000);
     }
+    // extreme indices: frames must not overflow-panic (debug builds check arithmetic), also under extreme UI
+    // loop values; `sky_schedule` narrows to windows that fit its f64 slot maths
+    let ui = |len: Option<f64>, from: Option<f64>| Ui {
+        loop_len: len,
+        loop_from: from,
+        ..Default::default()
+    };
+    for fi in [i64::MAX / 2, i64::MIN / 2, i64::MAX, i64::MIN] {
+        core.frame(fi, None);
+        for (len, from) in [
+            (Some(240.0), None),
+            (Some(1e300), Some(-1e300)),
+            (Some(f64::MAX), Some(f64::MAX)),
+            (Some(1e18), Some(9.2e18)),
+            (Some(-5.0), Some(f64::MIN)),
+        ] {
+            core.frame(fi, Some(&ui(len, from)));
+        }
+    }
+    for fi in [i64::MAX / 2, i64::MIN / 2] {
+        core.sky_schedule(fi, fi.saturating_add(5000));
+    }
 }
 
 /// `set` validates like JS: bad colours are ignored, `tinselWidth` is rounded and clamped, unknown names ignored.
