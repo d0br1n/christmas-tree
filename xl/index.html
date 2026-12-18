@@ -2035,6 +2035,17 @@ __ ____________ ___  __                               _ _  ______ _____ ___     
       types: ORNAMENT_TYPES, colors: Object.keys(ORN_COLORS),
       stats: () => ({ samples: NS, bulbs: bulbs.length, tinsel: tinselCells.length, glints: glintCells.length, ornaments: ornaments.length, version, composeMs: lastComposeMs }),
       get static() { return { ch: sch, fg: sfg, bg: sbg, layer }; },
+      // read-only view of engine internals for tools/dump_golden.js (golden fixtures for the Rust port); never used by the page
+      get debug() {
+        const cl = (a) => a.subarray(0, NS);
+        return {
+          NS, tiers,
+          CXs: cl(CXs), CYs: cl(CYs), CZs: cl(CZs), CNX: cl(CNX), CNY: cl(CNY), CNZ: cl(CNZ), CS: cl(CS), CH: cl(CH),
+          CTONE: cl(CTONE), CW: cl(CW), CPHI: cl(CPHI), CSX: cl(CSX), CSY: cl(CSY), CSZ: cl(CSZ), CK: cl(CK), CM: cl(CM),
+          smap, bch, bfg, bbg, blayer, bzb, bLIT,
+          fns: { hash, rng, pack, unpack, tone, lum, palette, tinselBase, normHex, tinselRGB, hex, tone1, clamp, smooth, mix, mix3, norm3 },
+        };
+      },
     };
   }
 
