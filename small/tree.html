@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ASCII Christmas tree</title>
+<meta name="claude:search" content="A Christmas tree drawn entirely from text characters, shaded to look three-dimensional with coloured baubles, tinsel, twinkling lights, a star and wrapped presents. Open it to look at the tree; a button pauses the twinkle. Also called ASCII art, text art or glyph art Christmas tree.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700&family=JetBrains+Mono:wght@400;700&display=swap">
+<style>
+/* layout: one centred night-sky panel holding the tree, a short caption row beneath */
+:root{
+  --bg:#080c1a; --panel:#0d1428; --ink:#e9edf7; --muted:#8c96b4; --gold:#f3c94f; --line:#1d2745;
+  --display:"Bricolage Grotesque",system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink)}
+body{font-family:var(--mono);min-height:100%;display:flex;flex-direction:column;align-items:center;gap:20px;padding:28px 16px 40px}
+header{width:100%;max-width:760px;display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px 24px}
+h1{font:700 28px/1.1 var(--display);margin:0;text-wrap:balance;letter-spacing:-.01em}
+header p{margin:0;color:var(--muted);font-size:13px}
+.stage{background:radial-gradient(ellipse at 50% 0%,#14204a 0%,var(--panel) 55%,#070b17 100%);border:1px solid var(--line);border-radius:14px;padding:18px 12px 8px;max-width:100%;overflow-x:auto}
+pre{margin:0;font:400 min(15px,calc((100vw - 64px)/42))/1.02 var(--mono);white-space:pre;letter-spacing:0}
+pre i{font-style:normal}
+.bar{display:flex;gap:12px;align-items:center;color:var(--muted);font-size:12px}
+button{font:inherit;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:8px;padding:8px 14px;cursor:pointer}
+button:hover{border-color:var(--gold);color:var(--gold)}
+button:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+.d3{color:#005f00}
+.d2{color:#008700}
+.m{color:#00af00}
+.l{color:#5faf00}
+.h{color:#87ff87}
+.edgeL{color:#afffaf}
+.edgeR{color:#005f00}
+.lipL{color:#00af00}
+.lipR{color:#005f00}
+.shadow{color:#262626}
+.trunk{color:#875f00}
+.tinsel{color:#ffd700;font-weight:700}
+.lR{color:#ff0000;font-weight:700}
+.lY{color:#ffff00;font-weight:700}
+.lB{color:#00d7ff;font-weight:700}
+.lG{color:#5fff00;font-weight:700}
+.bR{color:#ff0000}
+.bRd{color:#870000}
+.bY{color:#ffd700}
+.bYd{color:#af8700}
+.bB{color:#0087ff}
+.bBd{color:#000087}
+.bS{color:#d0d0d0}
+.bSd{color:#808080}
+.bG{color:#ff8700}
+.bGd{color:#af5f00}
+.hi{color:#ffffff;font-weight:700}
+.star{color:#ffff00;font-weight:700}
+.spark{color:#ffffff;font-weight:700}
+.snow{color:#eeeeee}
+.snowd{color:#8a8a8a}
+.flake{color:#bcbcbc}
+.gR{color:#d70000}
+.gRd{color:#870000}
+.gB{color:#00afff}
+.gBd{color:#000087}
+.gG{color:#00af00}
+.gGd{color:#005f00}
+.gY{color:#ffd700}
+.gYd{color:#af8700}
+.lR,.lY,.lB,.lG,.spark,.flake{animation:tw 2.6s ease-in-out infinite}
+.t0{animation-delay:-.2s}.t1{animation-delay:-.7s}.t2{animation-delay:-1.2s}.t3{animation-delay:-1.7s}.t4{animation-delay:-2.2s}
+@keyframes tw{0%,100%{opacity:1}50%{opacity:.25}}
+.paused *{animation-play-state:paused!important}
+@media (prefers-reduced-motion:reduce){.lR,.lY,.lB,.lG,.spark,.flake{animation:none}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Christmas tree</h1>
+  <p>70&times;49 characters &middot; light from the upper left</p>
+</header>
+<div class="stage" id="stage"><pre aria-label="A shaded ASCII Christmas tree with baubles, tinsel, lights, a star and presents">                                 <i class="spark t1">&#x27;</i> <i class="star">.</i>
+                                  <i class="star">/|\</i> <i class="flake t2">+</i>
+                               <i class="star">---&lt;*&gt;---</i>
+                                  <i class="star">\|/</i>     <i class="flake t3">*</i>       <i class="flake t4">&#x27;</i>
+               <i class="flake t0">*</i>      <i class="flake t1">&#x27;</i>       <i class="flake t2">+</i>    <i class="m">x</i>
+                                  <i class="edgeL">/</i><i class="m">*</i><i class="edgeR">\</i>
+                                 <i class="edgeL">/</i><i class="l">%</i><i class="m">x=</i><i class="edgeR">\</i>
+                  <i class="flake t3">*</i>             <i class="edgeL">/</i><i class="l">8%</i><i class="m">*+</i><i class="d2">v</i><i class="edgeR">\</i>          <i class="flake t4">.</i>     <i class="flake t0">.</i>   <i class="flake t1">&#x27;</i>
+          <i class="flake t2">.</i>                    <i class="tinsel">=</i><i class="l">%&amp;%</i><i class="m">x=</i><i class="d2">:;</i><i class="tinsel">/</i>                          <i class="flake t3">*</i>
+                              <i class="edgeL">/</i><i class="l">&amp;</i><i class="tinsel">\</i><i class="l">8%</i><i class="m">*+</i><i class="d2">v</i><i class="tinsel">/</i><i class="lY t4">o</i><i class="edgeR">\</i>
+  <i class="flake t0">.</i>                          <i class="edgeL">/</i><i class="l">%8%</i><i class="tinsel">\~=~=</i><i class="d2">;</i><i class="d3">&#x27;.</i><i class="edgeR">\</i>    <i class="flake t1">.</i>
+                            <i class="lipL">w</i><i class="l">8%</i><i class="m">*</i><i class="bR">(</i><i class="hi">°</i><i class="bRd">)</i><i class="m">*</i><i class="bY">(</i><i class="hi">°</i><i class="bYd">)</i><i class="d3">,.&#x27;</i><i class="lipR">W</i>        <i class="flake t2">.</i>
+                             <i class="lipL">vW</i><i class="m">x=*+x</i><i class="d2">;:</i><i class="d3">.&#x27;</i><i class="lipR">wv</i>
+                              <i class="shadow">,</i><i class="lipL">VwvW</i><i class="lipR">VwvWV</i><i class="shadow">,</i>
+                     <i class="flake t3">&#x27;</i>      <i class="tinsel">~</i><i class="shadow">&#x27;&#x27;,.,.,.,.,&#x27;&#x27;</i><i class="tinsel">/</i>
+        <i class="flake t4">*</i>        <i class="flake t0">.</i>         <i class="edgeL">/</i><i class="l">%</i><i class="tinsel">\~</i><i class="shadow">&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;</i><i class="tinsel">~=</i><i class="d3">.</i><i class="edgeR">\</i>  <i class="flake t1">.</i>          <i class="flake t2">.</i>
+                <i class="flake t3">.</i>         <i class="edgeL">/</i><i class="l">8%</i><i class="lR t4">o</i><i class="l">%8</i><i class="bR">(</i><i class="hi">°</i>  <i class="bRd">)</i><i class="tinsel">=~</i><i class="bY">(</i><i class="hi">°</i><i class="bYd">)</i><i class="d3">.&#x27;</i><i class="edgeR">\</i>
+                        <i class="edgeL">/</i><i class="l">8%&amp;%8%&amp;%</i><i class="bRd">`-&#x27;</i><i class="m">+</i><i class="d2">v;:</i><i class="d3">.&#x27;.,.&#x27;</i><i class="edgeR">\</i>
+<i class="flake t0">.</i>                      <i class="lipL">w</i><i class="m">=*</i><i class="l">%</i><i class="m">x=*+x=*+x</i><i class="d2">;:;</i><i class="d3">&#x27;.,.&#x27;.,.</i><i class="lipR">w</i>
+                        <i class="lipL">vWVw</i><i class="m">+x=*+x=*</i><i class="d2">;v;:</i><i class="d3">.&#x27;.</i><i class="lipR">wvWV</i>
+   <i class="flake t1">*</i>                       <i class="shadow">,</i><i class="lipL">vWVwvWV</i><i class="lipR">wvWVwvWV</i><i class="shadow">,</i>
+                         <i class="shadow">&#x27;&#x27;&#x27;,.,.,.,.,.,.,.,&#x27;&#x27;&#x27;</i>
+                        <i class="edgeL">/</i><i class="l">&amp;</i><i class="tinsel">\=</i><i class="shadow">&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;</i> <i class="bYd">)</i><i class="d3">,</i><i class="edgeR">\</i>
+           <i class="flake t2">+</i>          <i class="edgeL">/</i><i class="l">&amp;%8%&amp;%8</i><i class="tinsel">\=~=~=~=~=~</i><i class="bYd">`-&#x27;</i><i class="d3">.&#x27;.,</i><i class="edgeR">\</i>
+                    <i class="edgeL">/</i><i class="l">&amp;%8%&amp;%8%</i><i class="m">*</i><i class="lY t3">o</i><i class="m">x=*+x</i><i class="lB t4">o</i><i class="m">*</i><i class="d2">;v;:</i><i class="d3">.&#x27;.,.&#x27;.,</i><i class="edgeR">\</i>
+                  <i class="flake t0">&#x27;</i><i class="edgeL">/</i><i class="l">%8%&amp;%8%&amp;%</i><i class="m">x</i><i class="l">%</i><i class="m">*+x=*</i><i class="bG">.-.</i><i class="d2">:;v</i><i class="d3">.,.&#x27;.,.&#x27;.</i><i class="edgeR">\</i>
+                 <i class="lipL">w</i><i class="m">+x=</i><i class="bB">(</i><i class="hi">°</i><i class="bBd">)</i><i class="m">=*+x=</i><i class="bS">(</i><i class="hi">°</i><i class="bSd">)</i><i class="m">=*</i><i class="d2">;</i><i class="bG">(</i><i class="hi">°</i>  <i class="bGd">)</i><i class="d2">;:</i><i class="d3">.</i><i class="bR">(</i><i class="hi">°</i><i class="bRd">)</i><i class="d3">.&#x27;.,.&#x27;.</i><i class="lipR">w</i>               <i class="flake t1">.</i>
+                  <i class="lipL">vW</i><i class="m">+x=*+x=*+x=*+x=</i><i class="d2">:</i><i class="bGd">`-&#x27;</i><i class="d2">:</i><i class="d3">.&#x27;.,.&#x27;.,.&#x27;.</i><i class="lipR">WV</i>             <i class="flake t2">&#x27;</i>
+                    <i class="lipL">VwvWVw</i><i class="m">+x=*+x=*+</i><i class="d2">v;:;v;</i><i class="d3">,.&#x27;.</i><i class="lipR">wvWVwv</i>
+         <i class="flake t3">*</i>           <i class="shadow">.,.,.</i><i class="lipL">vWVwvWVwv</i><i class="lipR">WVwvWVwvWV</i><i class="shadow">.,.,.</i>  <i class="flake t4">*</i>         <i class="flake t0">&#x27;</i>
+             <i class="flake t1">+</i>     <i class="edgeL">/</i><i class="shadow">&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;.,.,.,.,.,.,.,.,.,.&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;</i><i class="edgeR">\</i>
+                 <i class="edgeL">/</i><i class="l">%&amp;%8%&amp;%</i><i class="lY t2">o</i><i class="shadow">&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;&#x27;</i><i class="d3">&#x27;.,.&#x27;.,.</i><i class="edgeR">\</i>
+               <i class="edgeL">/</i><i class="l">%&amp;%8%&amp;%8%&amp;</i><i class="m">+x=*+</i><i class="lB t3">o</i><i class="m">=*+x=</i><i class="lG t4">o</i><i class="d2">;v;:;</i><i class="d3">&#x27;.,.&#x27;.,.&#x27;.,.</i><i class="edgeR">\</i>
+             <i class="edgeL">/</i><i class="l">%</i><i class="m">*</i><i class="l">%8%&amp;%</i><i class="bR">(</i><i class="hi">°</i><i class="bRd">)</i><i class="l">%8</i><i class="m">=</i><i class="bY">(</i><i class="hi">°</i><i class="bYd">)</i><i class="m">=*+</i><i class="bB">(</i><i class="hi">°</i><i class="bBd">)</i><i class="m">+</i><i class="d2">v;</i><i class="bS">(</i><i class="hi">°</i><i class="bSd">)</i><i class="d2">;:</i><i class="d3">.</i><i class="bG">(</i><i class="hi">°</i><i class="bGd">)</i><i class="d3">.&#x27;.,</i><i class="bR">(</i><i class="hi">°</i><i class="bRd">)</i><i class="d3">,.</i><i class="edgeR">\</i>
+           <i class="lipL">w</i><i class="m">=*+x=*+x=*+x=*+x=*+x=</i><i class="d2">:;v;:;v;</i><i class="d3">,</i><i class="d2">;</i><i class="d3">&#x27;.,.&#x27;.,.&#x27;.,.&#x27;.,.</i><i class="lipR">w</i>         <i class="flake t0">.</i>
+        <i class="flake t1">+</i>   <i class="lipL">vWV</i><i class="m">*+x=*+x=*+x=*+x=*</i><i class="d2">;v</i><i class="m">=</i><i class="d2">:;v;:;v;</i><i class="d3">,.&#x27;.,.&#x27;.,.&#x27;.,</i><i class="lipR">vWV</i>
+               <i class="lipL">wvWVwvW</i><i class="m">+x=*+x=*+x=</i><i class="d2">:;v;:;v;:</i><i class="d3">.&#x27;.,.&#x27;.</i><i class="lipR">WVwvWVw</i>     <i class="flake t2">&#x27;</i>      <i class="flake t3">&#x27;</i>
+                      <i class="lipL">VwvWVwvWVwvWV</i><i class="lipR">wvWVwvWVwvWVwv</i>    <i class="gG">_(@)_</i>
+        <i class="gR">_(@)_</i>                   <i class="trunk">####%::</i>             <i class="gG">/__+__/|</i>
+       <i class="gR">/__+__/|</i>                 <i class="trunk">####%::</i>            <i class="gG">|</i><i class="flake t4">.</i>      <i class="gG">|</i><i class="gGd">#</i>
+   <i class="flake t0">.</i>  <i class="gR">|</i>  <i class="gR">[+]</i>  <i class="gR">|</i><i class="gRd">#</i>     <i class="gB">.-.</i>        <i class="trunk">####%::</i>            <i class="gG">|=======|</i><i class="gGd">%</i>   <i class="gY">_</i>
+      <i class="gR">|======|</i><i class="gRd">%</i>     <i class="gB">/_+_/|</i>      <i class="trunk">####%::</i>            <i class="gG">|_______|</i><i class="gGd">#</i> <i class="gY">/_+_|</i>
+      <i class="gR">|__[+]__|</i><i class="gRd">#</i>   <i class="gB">|=+=+=|</i><i class="gBd">#</i>     <i class="trunk">####%::</i><i class="flake t1">&#x27;</i>           <i class="gG">&#x27;-------&#x27;</i>   <i class="gY">|+|</i><i class="gYd">#</i>
+<i class="snow">~_-.~~</i><i class="gR">&#x27;------&#x27;</i><i class="snow">~~_-.</i><i class="gB">|_+_+_|</i><i class="gBd">%</i><i class="snow">-.~~_-.~~_-.~~_-.~~_-.~~_-.~~_-.~~_-.~~_-.~</i>
+<i class="snowd">.</i> <i class="snowd">,_~.</i> <i class="snowd">,_~.</i> <i class="snowd">,_~.</i> <i class="snowd">,_~.</i> <i class="snowd">,_~.</i> <i class="snowd">,_~.</i> <i class="snowd">,_~.</i> <i class="snowd">,_~.</i> <i class="snowd">,_~.</i> <i class="snowd">,_~.</i> <i class="snowd">,_~.</i> <i class="snowd">,_~.</i> <i class="snowd">,_~.</i> <i class="snowd">,_~</i>
+                                                                  <i class="flake t2">.</i>
+                                     <i class="flake t3">.</i>                 <i class="flake t4">&#x27;</i>
+                     <i class="flake t0">+</i>
+                                       <i class="flake t1">&#x27;</i> <i class="flake t2">+</i>          <i class="flake t3">+</i></pre></div>
+<div class="bar"><button id="tw" type="button" aria-pressed="false">Pause twinkle</button></div>
+<script>
+const s=document.getElementById('stage'),b=document.getElementById('tw');
+b.addEventListener('click',()=>{const p=s.classList.toggle('paused');b.textContent=p?'Resume twinkle':'Pause twinkle';b.setAttribute('aria-pressed',p)});
+</script>
+</body>
+</html>

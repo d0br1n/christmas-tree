@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ASCII Christmas tree XL</title>
+<meta name="claude:search" content="__SEARCH__">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700&family=JetBrains+Mono:wght@400;700&display=swap">
+<style>
+/* layout: header row; then the night-sky stage (canvas, scaled to fit) beside a control panel
+   (ornament palette, view, snow, lights, tree); the panel drops below the stage on narrow screens */
+:root{
+  --bg:#080c1a; --panel:#0d1428; --panel-2:#111a33; --ink:#e9edf7; --muted:#8c96b4; --gold:#f3c94f; --line:#1d2745;
+  --display:"Bricolage Grotesque",system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;
+  --stage-ratio:__RATIO__;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink)}
+body{font-family:var(--mono);font-size:12px;min-height:100vh;padding:18px 12px 28px}
+header{max-width:1480px;margin:0 auto 12px;display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:6px 24px}
+h1{font:700 clamp(22px,3vw,30px)/1.1 var(--display);margin:0;text-wrap:balance;letter-spacing:-.01em}
+h1 b{color:var(--gold)}
+header p{margin:0;color:var(--muted)}
+.app{max-width:1480px;margin:0 auto;display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:14px;align-items:start}
+.stage{position:relative;justify-self:center;width:min(100%, calc((100vh - 110px) * var(--stage-ratio) + 18px));
+  background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:8px;box-shadow:0 30px 80px -30px #000}
+canvas#tree{display:block;width:100%;height:auto;border-radius:8px;cursor:grab;touch-action:pan-y}
+canvas#tree.dragging{cursor:grabbing}
+.hint{position:absolute;left:18px;bottom:14px;color:#aab3cf;background:#0a1024cc;border:1px solid var(--line);border-radius:8px;padding:5px 9px;pointer-events:none;transition:opacity .4s}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:14px}
+.panel h2{font:700 15px/1.2 var(--display);margin:0 0 8px;letter-spacing:.01em}
+.panel section{border-top:1px solid var(--line);padding-top:12px}
+.panel section:first-child{border-top:0;padding-top:0}
+.palette{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.chip{appearance:none;background:var(--panel-2);border:1px solid var(--line);border-radius:8px;padding:4px 2px;cursor:grab;touch-action:none;display:flex;flex-direction:column;align-items:center;gap:2px;color:var(--muted);font:inherit;font-size:10px}
+.chip canvas{width:100%;height:auto;display:block;pointer-events:none}
+.chip:hover,.chip:focus-visible{border-color:var(--gold);color:var(--ink);outline:none}
+.row{display:flex;align-items:center;gap:8px;margin:6px 0;flex-wrap:wrap}
+.row label{color:var(--muted);min-width:76px}
+.row input[type=range]{flex:1;min-width:110px;accent-color:var(--gold)}
+.row output{min-width:3.2em;text-align:right;color:var(--ink);font-variant-numeric:tabular-nums}
+select{font:inherit;color:var(--ink);background:var(--panel-2);border:1px solid var(--line);border-radius:6px;padding:4px 6px;flex:1}
+button{font:inherit;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:8px;padding:7px 12px;cursor:pointer}
+button:hover{border-color:var(--gold);color:var(--gold)}
+button[aria-pressed=true]{border-color:var(--gold);color:var(--gold);background:#f3c94f14}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+.btns{display:flex;flex-wrap:wrap;gap:6px}
+.small{color:var(--muted);line-height:1.45;margin:6px 0 0}
+.bar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;justify-content:center;color:var(--muted);margin-top:10px}
+.bar output{font-variant-numeric:tabular-nums;min-width:9.5em}
+#selbox[hidden]{display:none}
+.selname{color:var(--ink);font-weight:700}
+.tools button[aria-pressed=true]{box-shadow:0 0 0 1px var(--gold) inset}
+.swatch{display:inline-block;width:.85em;height:.85em;border-radius:3px;margin-right:6px;vertical-align:-1px;border:1px solid #ffffff55}
+input[type=color]{width:46px;height:30px;padding:2px;border:1px solid var(--line);border-radius:6px;background:var(--panel-2);cursor:pointer;flex:none}
+.recent{display:flex;flex-wrap:wrap;gap:5px;flex:1}
+.recent button{width:22px;height:22px;padding:0;border-radius:5px;border:1px solid #ffffff40}
+#ghost{position:fixed;left:0;top:0;pointer-events:none;z-index:10;display:none;filter:drop-shadow(0 4px 10px #000a)}
+noscript pre{font:6px/1 var(--mono);color:#7fa37f}
+@media (max-width:980px){ .app{grid-template-columns:1fr} .stage{width:100%} .palette{grid-template-columns:repeat(6,1fr)} }
+@media (max-width:520px){ .palette{grid-template-columns:repeat(4,1fr)} body{padding:12px 8px 20px} .hint{display:none} }
+</style>
+</head>
+<body>
+<header>
+  <h1>Christmas tree <b>XL</b></h1>
+  <p>__COLS__&times;__ROWS__ characters &middot; drag to spin &middot; drop ornaments on the branches</p>
+</header>
+<div class="app">
+  <div>
+    <div class="stage" id="stage">
+      <canvas id="tree" role="img" aria-label="__ALT__"></canvas>
+      <div class="hint" id="hint">drag the sky to spin &middot; click an ornament to select it, drag it to move it</div>
+      <noscript><pre>__PLAIN__</pre></noscript>
+    </div>
+    <div class="bar">
+      <button id="play" type="button" aria-pressed="true">Pause</button>
+      <output id="clock" aria-live="off"></output>
+    </div>
+  </div>
+  <aside class="panel" aria-label="Decorate and adjust the tree">
+    <section id="selbox" hidden>
+      <h2>Selected</h2>
+      <div class="row"><span class="selname" id="selname"></span></div>
+      <div class="row"><label for="selcol">Colour</label><select id="selcol"></select></div>
+      <div class="btns"><button id="selrm" type="button">Remove</button><button id="seldone" type="button">Done</button></div>
+      <p class="small">Drag it to move it. Delete removes it, Esc lets go.</p>
+    </section>
+    <section>
+      <h2>Ornaments</h2>
+      <div class="row"><label for="osize">Bauble size</label><input id="osize" type="range" min="0.8" max="4" step="0.1" value="2.2"><output id="osizeV">2.2</output></div>
+      <div class="palette" id="palette"></div>
+      <p class="small">Drag onto a branch, or press one to hang it somewhere on the front of the tree.</p>
+      <div class="btns" style="margin-top:8px"><button id="auto" type="button">Decorate for me</button><button id="clear" type="button">Take all down</button></div>
+    </section>
+    <section>
+      <h2>Garlands &amp; light strings</h2>
+      <div class="btns tools" id="tools">
+        <button type="button" data-kind="tinsel" data-color="gold" aria-pressed="false">Gold tinsel</button>
+        <button type="button" data-kind="tinsel" data-color="silver" aria-pressed="false">Silver tinsel</button>
+        <button type="button" data-kind="tinsel" data-color="red" aria-pressed="false">Red tinsel</button>
+        <button type="button" id="tcustom" data-kind="tinsel" data-color="custom" aria-pressed="false"><span class="swatch" id="tswatch"></span>Custom tinsel</button>
+        <button type="button" data-kind="lights" aria-pressed="false">Light string</button>
+      </div>
+      <div class="row"><label for="tcolor">Custom colour</label><input id="tcolor" type="color" value="#4fc3ff"><div class="recent" id="trecent" aria-label="Recent custom colours"></div></div>
+      <p class="small">Pick one, then press and hold on the tree. It turns while you hold; move up or down to wind the strand around it.</p>
+      <div class="row"><label for="twidth">Tinsel width</label><input id="twidth" type="range" min="1" max="5" step="1" value="1"><output id="twidthV">1 thin</output></div>
+      <p class="small">Width applies to the pre-hung tinsel and to strands you paint from now on.</p>
+      <div class="row"><label for="pspeed">Turn speed</label><input id="pspeed" type="range" min="0.2" max="2" step="0.05" value="0.8"><output id="pspeedV">0.8</output></div>
+      <div class="btns"><button id="undoStrand" type="button">Undo strand</button><button id="clearStrands" type="button">Remove painted</button></div>
+    </section>
+    <section>
+      <h2>View</h2>
+      <div class="row"><label for="yaw">Turn</label><input id="yaw" type="range" min="0" max="360" step="1" value="0"><output id="yawV">0°</output></div>
+      <div class="btns"><button id="spin" type="button" aria-pressed="false">Spin slowly</button></div>
+    </section>
+    <section>
+      <h2>Snow</h2>
+      <div class="row"><label for="snow">Snowfall</label><input id="snow" type="range" min="0" max="100" step="1" value="60"><output id="snowV">60%</output></div>
+    </section>
+    <section>
+      <h2>Sky</h2>
+      <div class="btns"><button id="skyAuto" type="button" aria-pressed="true">Auto sky events</button></div>
+      <div class="row"><label for="skyRate">How often</label><select id="skyRate"><option value="rare">Rare</option><option value="sometimes">Sometimes</option><option value="often">Often</option></select></div>
+      <div class="btns"><button id="skyMeteor" type="button">Shooting star now</button><button id="skyShower" type="button">Star shower now</button><button id="skyAurora" type="button">Aurora now</button></div>
+      <p class="small">Shooting stars cross the sky every half minute or so; star showers and the northern lights are rare.</p>
+    </section>
+    <section>
+      <h2>Lights</h2>
+      <div class="btns"><button id="lights" type="button" aria-pressed="true">Lights on</button><button id="strung" type="button" aria-pressed="true">Pre-strung lights</button></div>
+      <div class="row"><label for="lmode">Pattern</label><select id="lmode"><option value="mixed">Mixed</option><option value="chase">Chase</option><option value="twinkle">Twinkle</option><option value="pulse">Breathe</option><option value="warm">Flicker</option><option value="steady">Steady</option></select></div>
+      <div class="row"><label for="lcol">Colours</label><select id="lcol"><option value="multi">Multicolour</option><option value="warm">Warm white</option><option value="ice">Icy blue</option><option value="gold">Gold</option></select></div>
+      <div class="row"><label for="bright">Brightness</label><input id="bright" type="range" min="0.2" max="1.6" step="0.05" value="1"><output id="brightV">100%</output></div>
+    </section>
+    <section>
+      <h2>Tree</h2>
+      <div class="row"><label for="messy">Tidy ↔ wild</label><input id="messy" type="range" min="0" max="100" step="1" value="30"><output id="messyV">30%</output></div>
+      <div class="row"><label for="phcol">Pre-hung colour</label><select id="phcol"><option value="classic">Gold &amp; silver</option><option value="gold">Gold</option><option value="silver">Silver</option><option value="red">Red</option><option value="custom">Custom colour</option></select></div>
+      <div class="btns"><button id="tinsel" type="button" aria-pressed="true">Pre-hung tinsel</button><button id="icicles" type="button" aria-pressed="true">Icicles</button></div>
+    </section>
+  </aside>
+</div>
+<canvas id="ghost"></canvas>
+<script>
+/*TREE_XL_JS*/
+</script>
+<script>
+(function () {
+  'use strict';
+  const T = TreeXL.create({ period: 12, fps: 20 });
+  const canvas = document.getElementById('tree');
+  const R = TreeXL.createRenderer(T, canvas);
+  const TAU = Math.PI * 2;
+  const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const HERO = Math.round(T.frames * 0.31);
+  const $ = (id) => document.getElementById(id);
+  const btn = $('play'), clock = $('clock');
+  let tool = null;
+  const ui = { hover: 0, selected: 0, brush: null };          // highlight only: exports call frame(i) / draw(i) without it
+  let extra = null;                               // snap outline while dragging an ornament
+  let askedSky = false;
+  let playing = !reduce, fi = playing ? 0 : HERO, t0 = performance.now(), base = fi, needDraw = true, lastNow = performance.now();
+  let brushAt = null;                             // pointer cell while a strand tool is active (mouse / pen only)
+  function show(i) {
+    ui.brush = tool && brushAt ? { col: brushAt.col, row: brushAt.row, kind: tool.dataset.kind, color: tool.dataset.color, width: +$('twidth').value } : null;
+    ui.noEvents = reduce && !playing && !askedSky;  // reduced motion: the still frame shows no sky events unless one was asked for
+    R.draw(i, extra, ui); fi = i; clock.textContent = 'frame ' + String(i).padStart(4, '0'); needDraw = false; }
+  show(fi);                                       // first paint: a complete frame, synchronously
+  function loop(now) {
+    const dt = Math.min(0.12, (now - lastNow) / 1000); lastNow = now;
+    if (paint) {                                  // painting a strand: the tree turns under the cursor
+      T.set({ yaw: (T.state.yaw + dt * +$('pspeed').value) % TAU }); syncYaw();
+      T.extendStrand(paint.st, paint.col, paint.row); needDraw = true;
+    }
+    if (playing) { const i = base + Math.floor((now - t0) / 1000 * T.fps); if (i !== fi || needDraw) show(i); }   // counts up for ever: sky events never repeat
+    else if (needDraw) show(fi);
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+  function setPlaying(p) {
+    playing = p; btn.textContent = p ? 'Pause' : 'Play'; btn.setAttribute('aria-pressed', String(p));
+    if (p) { t0 = performance.now(); base = fi; }
+  }
+  btn.addEventListener('click', () => setPlaying(!playing));
+  setPlaying(playing);
+  const redraw = () => { needDraw = true; };
+
+  // ------------------------------------------------ settings
+  function bindRange(id, fmt, apply) { const el = $(id), out = $(id + 'V'); const f = () => { out.textContent = fmt(+el.value); apply(+el.value); redraw(); }; el.addEventListener('input', f); return el; }
+  const yawEl = bindRange('yaw', v => v + '°', v => T.set({ yaw: v * Math.PI / 180 }));
+  bindRange('snow', v => v + '%', v => T.set({ snow: v / 100 }));
+  bindRange('bright', v => Math.round(v * 100) + '%', v => T.set({ brightness: v }));
+  bindRange('osize', v => v.toFixed(1), () => buildPalette());
+  bindRange('pspeed', v => v.toFixed(2).replace(/0$/, ''), () => {});
+  const TW_NAMES = ['', 'thin', 'light', 'full', 'thick', 'fluffy'];
+  bindRange('twidth', v => v + ' ' + TW_NAMES[v], v => T.set({ tinselWidth: v }));
+  const messyEl = $('messy');
+  messyEl.addEventListener('input', () => { $('messyV').textContent = messyEl.value + '%'; });
+  messyEl.addEventListener('change', () => { T.set({ messy: messyEl.value / 100 }); redraw(); });
+  $('lmode').addEventListener('change', (e) => { T.set({ lightMode: e.target.value }); redraw(); });
+  $('lcol').addEventListener('change', (e) => { T.set({ lightColors: e.target.value }); redraw(); });
+  const toggles = [['lights', 'lights', 'Lights on', 'Lights off'], ['tinsel', 'tinsel'], ['icicles', 'icicles'], ['strung', 'strung'], ['skyAuto', 'skyEvents']];
+  $('skyRate').addEventListener('change', (e) => { T.set({ skyRate: e.target.value }); redraw(); });
+  // "now" buttons: recorded as (type, start frame, seed) in the state and replayed deterministically; when paused the
+  // event starts a little in the past so the still frame shows it
+  function skyNow(type, start, seed) { askedSky = true; const tr = T.trigger(type, start != null ? start : fi - (playing ? 0 : T.eventLead(type)), seed); redraw(); return tr; }
+  $('skyMeteor').addEventListener('click', () => skyNow('meteor'));
+  $('skyShower').addEventListener('click', () => skyNow('shower'));
+  $('skyAurora').addEventListener('click', () => skyNow('aurora'));
+  for (const [id, key, onText, offText] of toggles) {
+    $(id).addEventListener('click', () => { T.set({ [key]: !T.state[key] }); syncUI(); redraw(); });
+  }
+  function syncYaw() { yawEl.value = Math.round(((T.state.yaw % TAU) + TAU) % TAU * 180 / Math.PI) % 360; $('yawV').textContent = yawEl.value + '°'; }
+  function syncUI() {                             // controls follow T.state (also after window.tree.set)
+    const st = T.state;
+    syncYaw();
+    $('snow').value = Math.round(st.snow * 100); $('snowV').textContent = $('snow').value + '%';
+    $('bright').value = st.brightness; $('brightV').textContent = Math.round(st.brightness * 100) + '%';
+    messyEl.value = Math.round(st.messy * 100); $('messyV').textContent = messyEl.value + '%';
+    $('lmode').value = st.lightMode; $('lcol').value = st.lightColors; $('skyRate').value = st.skyRate;
+    $('twidth').value = st.tinselWidth; $('twidthV').textContent = st.tinselWidth + ' ' + TW_NAMES[st.tinselWidth];
+    $('tcolor').value = st.tinselColor; $('tswatch').style.background = st.tinselColor;
+    $('phcol').value = ['classic', 'gold', 'silver', 'red'].includes(st.prehungColor) ? st.prehungColor : 'custom';
+    for (const [id, key, onText, offText] of toggles) { $(id).setAttribute('aria-pressed', String(!!st[key])); if (onText) $(id).textContent = st[key] ? onText : offText; }
+    $('spin').setAttribute('aria-pressed', String(!!st.spin));
+  }
+  function stopSpin() { if (T.state.spin) { T.set({ yaw: T.yawAt(fi) % TAU, spin: false }); syncUI(); } }
+  $('spin').addEventListener('click', () => {
+    if (T.state.spin) stopSpin(); else { T.set({ spin: true }); if (!playing) setPlaying(true); syncUI(); }
+    redraw();
+  });
+  $('auto').addEventListener('click', () => { T.autoDecorate(); select(0); redraw(); });
+  $('clear').addEventListener('click', () => { T.clearOrnaments(); select(0); redraw(); });
+
+  // ------------------------------------------------ palette
+  const PAL = [
+    { type: 'bauble', color: 'red' }, { type: 'bauble', color: 'gold' }, { type: 'bauble', color: 'blue' }, { type: 'bauble', color: 'silver' },
+    { type: 'bauble', color: 'purple' }, { type: 'bauble', color: 'teal' }, { type: 'bauble', color: 'pink', stripes: true }, { type: 'bauble', color: 'copper', band: true },
+    { type: 'bell' }, { type: 'star' }, { type: 'flake' }, { type: 'ginger' }, { type: 'cane' }, { type: 'heart' }, { type: 'drum' }, { type: 'pine' },
+  ];
+  const NAMES = { bauble: 'bauble', bell: 'bell', star: 'star', flake: 'snowflake', ginger: 'gingerbread', cane: 'candy cane', heart: 'heart', drum: 'drum', pine: 'pinecone' };
+  const nameOf = (o) => (o.type === 'bauble' ? o.color + ' ' : '') + NAMES[o.type];
+  function hexOf(p) { return '#' + (p & 0xffffff).toString(16).padStart(6, '0'); }
+  function paintPreview(cv, spec, cw, ch, heavy) {
+    const cells = T.previewOrnament(spec);
+    let x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+    for (const c of cells) { x0 = Math.min(x0, c.dx); x1 = Math.max(x1, c.dx); y0 = Math.min(y0, c.dy); y1 = Math.max(y1, c.dy); }
+    const w = (x1 - x0 + 1), h = (y1 - y0 + 1);
+    cv.width = Math.ceil(w * cw); cv.height = Math.ceil(h * ch);
+    const g = cv.getContext('2d');
+    for (const c of cells) if (c.bg != null && c.bg >= 0) { g.fillStyle = hexOf(c.bg); g.fillRect((c.dx - x0) * cw, (c.dy - y0) * ch, cw, ch); }
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.font = '700 ' + (ch * 0.96).toFixed(1) + 'px "JetBrains Mono", ui-monospace, monospace';
+    if (heavy) { g.lineWidth = cw * 0.16; g.lineJoin = 'round'; }   // thin-stroke glyphs (candy cane) get a heavier pen in the palette
+    for (const c of cells) {
+      const x = (c.dx - x0) * cw + cw / 2, y = (c.dy - y0) * ch + ch * 0.54;
+      g.fillStyle = hexOf(c.color); g.fillText(c.ch, x, y);
+      if (heavy) { g.strokeStyle = hexOf(c.color); g.strokeText(c.ch, x, y); }
+    }
+    return { w, h, ox: -x0, oy: -y0 };
+  }
+  function specFor(p) { return Object.assign({}, p, p.type === 'bauble' ? { r: +$('osize').value } : {}); }
+  function buildPalette() {
+    const el = $('palette'); el.textContent = '';
+    PAL.forEach((p) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'chip';
+      b.setAttribute('aria-label', 'Hang a ' + nameOf(p.type === 'bauble' ? p : Object.assign({}, p, { color: '' })));
+      const cv = document.createElement('canvas');
+      paintPreview(cv, p.type === 'bauble' ? Object.assign({}, p, { r: 1.9 }) : p, 9, 15, p.type === 'cane');
+      b.appendChild(cv);
+      const lab = document.createElement('span'); lab.textContent = p.type === 'bauble' ? p.color : NAMES[p.type]; b.appendChild(lab);
+      b.addEventListener('pointerdown', (e) => startDrag(e, specFor(p), null));
+      b.addEventListener('click', (e) => { if (e.detail === 0 || !dragMoved) placeSomewhere(specFor(p)); });
+      el.appendChild(b);
+    });
+  }
+  buildPalette();
+  function placeSomewhere(spec) {
+    let seed = (T.ornaments.length * 7919 + 17) >>> 0;
+    const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
+    for (let k = 0; k < 60; k++) {
+      const row = 22 + rnd() * 54, col = 80 + (rnd() - 0.5) * (row - 12) * 1.25;
+      if (!T.isTree(col, row - 3) || T.pick(col, row)) continue;
+      const it = T.addOrnament(spec, col, row);
+      if (it) { select(it.id); redraw(); return true; }
+    }
+    return false;
+  }
+
+  // ------------------------------------------------ selection
+  const selcol = $('selcol');
+  for (const c of T.colors) { const o = document.createElement('option'); o.value = c; o.textContent = c; selcol.appendChild(o); }
+  const findOrn = (id) => T.ornaments.find(o => o.id === id) || null;
+  function select(id) {
+    ui.selected = id || 0;
+    const it = findOrn(ui.selected);
+    $('selbox').hidden = !it;
+    if (it) { $('selname').textContent = nameOf(it); selcol.value = it.color; }
+    redraw();
+  }
+  selcol.addEventListener('change', () => { const it = findOrn(ui.selected); if (it) { T.setOrnament(it, { color: selcol.value }); $('selname').textContent = nameOf(it); redraw(); } });
+  $('selrm').addEventListener('click', () => { const it = findOrn(ui.selected); if (it) T.removeOrnament(it); select(0); });
+  $('seldone').addEventListener('click', () => select(0));
+  document.addEventListener('keydown', (e) => {
+    const tag = (e.target && e.target.tagName) || '';
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    if ((e.key === 'Delete' || e.key === 'Backspace') && ui.selected) { const it = findOrn(ui.selected); if (it) T.removeOrnament(it); select(0); e.preventDefault(); }
+    if (e.key === 'Escape') { select(0); setTool(null); }
+  });
+
+  // ------------------------------------------------ garland / light-string painting
+  let paint = null;
+  const toolBtns = [...document.querySelectorAll('#tools button')];
+  function setTool(b) {
+    tool = b && tool !== b ? b : null;
+    for (const x of toolBtns) x.setAttribute('aria-pressed', String(x === tool));
+    brushAt = null; ui.hover = 0; canvas.style.cursor = tool ? 'crosshair' : ''; redraw();
+  }
+  // brush cursor: the strand's real cross-section drawn into the grid under the pointer; the native cursor hides only while it shows
+  function setBrush(e, c) {
+    const on = !!tool && c.inside && e.pointerType !== 'touch';
+    if (on) { brushAt = { col: c.col, row: c.row }; canvas.style.cursor = 'none'; redraw(); }
+    else if (brushAt) { brushAt = null; canvas.style.cursor = tool ? 'crosshair' : ''; redraw(); }
+  }
+  toolBtns.forEach((b) => b.addEventListener('click', () => setTool(b)));
+  // custom tinsel colour: any colour from the picker; recent picks are kept in memory for this visit only
+  const customBtn = $('tcustom'), recent = [];
+  function useTool(b) { if (tool !== b) setTool(b); }
+  function addRecent(h) {
+    h = T.normHex(h); if (!h) return;
+    const k = recent.indexOf(h); if (k >= 0) recent.splice(k, 1);
+    recent.unshift(h); recent.length = Math.min(recent.length, 8);
+    const el = $('trecent'); el.textContent = '';
+    for (const c of recent) {
+      const b = document.createElement('button'); b.type = 'button'; b.style.background = c; b.title = c; b.setAttribute('aria-label', 'Use custom tinsel colour ' + c);
+      b.addEventListener('click', () => setCustom(c, true)); el.appendChild(b);
+    }
+  }
+  function setCustom(h, pick) {
+    const v = T.normHex(h); if (!v) return;
+    T.set({ tinselColor: v });
+    if ($('phcol').value === 'custom') T.set({ prehungColor: v });
+    syncUI(); if (pick) useTool(customBtn); redraw();
+  }
+  $('tcolor').addEventListener('input', (e) => setCustom(e.target.value, true));
+  $('tcolor').addEventListener('change', (e) => addRecent(e.target.value));
+  $('phcol').addEventListener('change', (e) => { const v = e.target.value; T.set({ prehungColor: v === 'custom' ? T.state.tinselColor : v }); redraw(); });
+  syncUI();
+  $('undoStrand').addEventListener('click', () => { T.undoStrand(); redraw(); });
+  $('clearStrands').addEventListener('click', () => { T.clearStrands(); redraw(); });
+
+  // ------------------------------------------------ pointer: paint strands, drag ornaments, spin the tree
+  const ghost = $('ghost');
+  let drag = null, dragMoved = false;
+  function cellAt(e) {
+    const r = canvas.getBoundingClientRect();
+    return { col: (e.clientX - r.left) / r.width * T.cols, row: (e.clientY - r.top) / r.height * T.rows, inside: e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom, r };
+  }
+  function showGhost(spec, e) {
+    const r = canvas.getBoundingClientRect(), cw = r.width / T.cols, ch = r.height / T.rows, dpr = window.devicePixelRatio || 1;
+    const info = paintPreview(ghost, spec, cw * dpr, ch * dpr);
+    ghost.style.width = (info.w * cw) + 'px'; ghost.style.height = (info.h * ch) + 'px';
+    ghost._off = [info.ox * cw + cw / 2, info.oy * ch + ch / 2];
+    ghost.style.display = 'block'; moveGhost(e);
+  }
+  function moveGhost(e) { if (ghost.style.display === 'block') ghost.style.transform = `translate(${e.clientX - ghost._off[0]}px, ${e.clientY - ghost._off[1]}px)`; }
+  function startDrag(e, spec, fromItem) {
+    if (e.button !== undefined && e.button !== 0) return;
+    drag = { kind: 'ornament', spec, from: fromItem, x0: e.clientX, y0: e.clientY, id: e.pointerId };
+    dragMoved = false;
+    e.target.setPointerCapture && e.target.setPointerCapture(e.pointerId);
+  }
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    const c = cellAt(e);
+    if (tool) {
+      stopSpin();
+      paint = { st: T.beginStrand(tool.dataset.kind, tool.dataset.color), col: c.col, row: c.row, id: e.pointerId };
+      if (tool === customBtn) addRecent(T.state.tinselColor);
+      T.extendStrand(paint.st, c.col, c.row);
+      canvas.setPointerCapture(e.pointerId); e.preventDefault(); $('hint').style.opacity = 0; redraw();
+      return;
+    }
+    const it = T.pick(c.col, c.row);
+    if (it) {
+      startDrag(e, { type: it.type, color: it.color, r: it.r, band: it.band, stripes: it.stripes, dots: it.dots }, it);
+      e.preventDefault();
+      return;
+    }
+    drag = { kind: 'spin', x0: e.clientX, yaw0: T.state.spin ? T.yawAt(fi) : T.state.yaw, id: e.pointerId, w: c.r.width, moved: false };
+    canvas.setPointerCapture(e.pointerId); canvas.classList.add('dragging');
+  });
+  window.addEventListener('pointermove', (e) => {
+    if (paint && e.pointerId === paint.id) { const c = cellAt(e); paint.col = c.col; paint.row = c.row; setBrush(e, c); return; }
+    if (!drag) {                                    // hover highlight
+      const c = cellAt(e);
+      if (tool) { setBrush(e, c); return; }
+      const it = c.inside ? T.pick(c.col, c.row) : null, id = it ? it.id : 0;
+      if (c.inside) canvas.style.cursor = it ? 'pointer' : '';
+      if (id !== ui.hover) { ui.hover = id; redraw(); }
+      return;
+    }
+    if (e.pointerId !== drag.id) return;
+    if (drag.kind === 'spin') {
+      if (Math.abs(e.clientX - drag.x0) > 3) drag.moved = true;
+      if (!drag.moved) return;
+      stopSpin();
+      const yaw = drag.yaw0 + (e.clientX - drag.x0) / drag.w * Math.PI * 2.2;
+      T.set({ yaw: ((yaw % TAU) + TAU) % TAU }); syncYaw();
+      redraw(); return;
+    }
+    if (!dragMoved && Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) > 4) {
+      dragMoved = true;
+      if (drag.from) { if (ui.selected === drag.from.id) select(0); T.removeOrnament(drag.from); }
+      showGhost(drag.spec, e); $('hint').style.opacity = 0; ui.hover = 0;
+    }
+    if (dragMoved) {
+      moveGhost(e);
+      const c = cellAt(e);
+      const snap = c.inside ? T.snapPreview(drag.spec, c.col, c.row) : null;
+      extra = snap ? snap.map(s => Object.assign({ color: 0xf3c94f, alpha: 0.9, dash: [5, 4], width: 2 }, s)) : null;
+      redraw();
+    }
+  });
+  function endDrag(e) {
+    if (paint && e.pointerId === paint.id) { T.endStrand(paint.st); paint = null; redraw(); return; }
+    if (!drag || e.pointerId !== drag.id) return;
+    const d = drag; drag = null; canvas.classList.remove('dragging');
+    if (d.kind === 'ornament') {
+      if (dragMoved) {
+        ghost.style.display = 'none'; extra = null;
+        const c = cellAt(e);
+        const it = c.inside ? T.addOrnament(d.spec, c.col, c.row) : null;
+        if (it) select(it.id);
+        redraw();
+      } else if (d.from) select(d.from.id);   // plain click on an ornament selects it
+    } else if (d.kind === 'spin' && !d.moved) select(0);
+    setTimeout(() => { dragMoved = false; }, 0);
+  }
+  window.addEventListener('pointerup', endDrag);
+  window.addEventListener('pointercancel', (e) => {
+    if (paint && e.pointerId === paint.id) { T.endStrand(paint.st); paint = null; redraw(); return; }
+    if (drag && e.pointerId === drag.id) {
+      if (drag.kind === 'ornament' && drag.from && dragMoved) T.restoreOrnament(drag.from);
+      ghost.style.display = 'none'; extra = null; drag = null; canvas.classList.remove('dragging'); redraw();
+    }
+  });
+  // on touch screens, grabbing an ornament or painting must not scroll the page
+  canvas.addEventListener('touchstart', (e) => { const t = e.touches[0], c = cellAt(t); if (tool || T.pick(c.col, c.row)) e.preventDefault(); }, { passive: false });
+  canvas.addEventListener('pointerleave', () => {
+    if (brushAt && !paint) { brushAt = null; canvas.style.cursor = tool ? 'crosshair' : ''; redraw(); }
+    if (ui.hover && !drag) { ui.hover = 0; redraw(); }
+  });
+
+  // repaint once the webfont glyphs are available (Google Fonts serves unicode-range subsets)
+  if (document.fonts && document.fonts.load) {
+    const sample = '__GLYPHS__';
+    Promise.all([document.fonts.load('400 19px "JetBrains Mono"', sample), document.fonts.load('700 19px "JetBrains Mono"', sample)])
+      .then(() => { R.repaint(); buildPalette(); redraw(); }).catch(() => {});
+  }
+  // API for a future GIF exporter / app shell. draw(i) and frame(i) never include selection highlights.
+  window.tree = {
+    cols: T.cols, rows: T.rows, fps: T.fps, period: T.period, frames: T.frames, canvas, engine: T,
+    frame: (i, o) => T.frame(i, o), draw: (i, o) => R.draw(i, null, o), toText: (i) => T.toText(T.frame(i)),
+    set: (patch) => { T.set(patch); syncUI(); redraw(); }, state: T.state,
+    addOrnament: (spec, col, row) => { const it = T.addOrnament(spec, col, row); redraw(); return it; },
+    get ornaments() { return T.ornaments; }, get strands() { return T.strands; }, select,
+    play: () => setPlaying(true), pause: () => setPlaying(false), seek: (i) => { fi = Math.round(i) || 0; base = fi; t0 = performance.now(); redraw(); },
+    get frameIndex() { return fi; },
+    triggerShootingStar: (start, seed) => skyNow('meteor', start, seed), triggerShower: (start, seed) => skyNow('shower', start, seed), triggerAurora: (start, seed) => skyNow('aurora', start, seed),
+  };
+})();
+</script>
+</body>
+</html>
