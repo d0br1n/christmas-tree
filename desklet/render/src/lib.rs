@@ -140,7 +140,8 @@ impl Rect {
 }
 
 /// What a [`Renderer::draw`] may have changed: non-overlapping rectangles (merged row-runs of 4 × 4 px tiles), or one
-/// rectangle for the whole window when more than 60 % of it changed.
+/// rectangle for the whole window when more than 60 % of it changed, or (see [`Renderer::set_bounds_only`]) their
+/// bounding box.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Damage {
     pub rects: Vec<Rect>,
@@ -695,6 +696,8 @@ pub struct Renderer {
     open: Vec<(i32, i32, i32)>,
     next_open: Vec<(i32, i32, i32)>,
     damage: Damage,
+    /// Report the damage as its bounding box only (see [`Renderer::set_bounds_only`]).
+    bounds_only: bool,
 }
 
 impl Renderer {
@@ -732,6 +735,7 @@ impl Renderer {
             open: Vec::new(),
             next_open: Vec::new(),
             damage: Damage::default(),
+            bounds_only: false,
             g,
         }
     }
@@ -739,6 +743,13 @@ impl Renderer {
     /// The picture: premultiplied ARGB32 (all pixels opaque), `width` px per row, as Cairo's `FORMAT_ARGB32`.
     pub fn pixels(&self) -> &[u32] {
         &self.out
+    }
+
+    /// Report the damage of every later [`Renderer::draw`] as one rectangle, the bounding box of the tiles that may
+    /// have changed (nothing when none did), instead of merging the tiles into rectangles: for a caller that repaints
+    /// one rectangle anyway. The pixels drawn do not change.
+    pub fn set_bounds_only(&mut self, on: bool) {
+        self.bounds_only = on;
     }
 
     /// How many glyph masks the atlas has built so far (diagnostics: sprite sizes are quantised, so this stays small).
@@ -926,15 +937,21 @@ impl Renderer {
             self.tiles.fill(1);
         }
         self.damage.rects.clear();
-        extract_rects(
-            &self.tiles,
-            self.tw,
-            self.th,
-            g,
-            &mut self.open,
-            &mut self.next_open,
-            &mut self.damage.rects,
-        );
+        if self.bounds_only {
+            if let Some(b) = tile_bounds(&self.tiles, self.tw, g) {
+                self.damage.rects.push(b);
+            }
+        } else {
+            extract_rects(
+                &self.tiles,
+                self.tw,
+                self.th,
+                g,
+                &mut self.open,
+                &mut self.next_open,
+                &mut self.damage.rects,
+            );
+        }
 
         // ---- redraw the damaged tiles, band by band (the three full-size layers stay cache-warm that way): restore
         // from the static picture, redraw the touched cells from the frame grid, then the glows and the sprites
@@ -1032,6 +1049,24 @@ fn tile_runs(tiles: &[u8], tw: i32, bounds: Rect, mut f: impl FnMut(Rect)) {
             }
         }
     }
+}
+
+/// The bounding box of the set tiles, inside the window (`None` when no tile is set).
+fn tile_bounds(tiles: &[u8], tw: i32, g: &Geo) -> Option<Rect> {
+    let (mut b, tw) = (Rect::default(), tw as usize);
+    for (ty, row) in tiles.chunks_exact(tw).enumerate() {
+        if let (Some(x0), Some(x1)) = (row.iter().position(|&t| t != 0), row.iter().rposition(|&t| t != 0)) {
+            let ty = ty as i32;
+            b = b.union(Rect::from_edges(
+                x0 as i32 * TILE,
+                ty * TILE,
+                (x1 as i32 + 1) * TILE,
+                (ty + 1) * TILE,
+            ));
+        }
+    }
+    let b = b.intersect(g.window());
+    (!b.is_empty()).then_some(b)
 }
 
 fn mark_tiles(tiles: &mut [u8], tw: i32, g: &Geo, r: Rect) {

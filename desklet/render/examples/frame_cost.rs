@@ -1,11 +1,12 @@
-//! `cargo run -p render --release --example frame_cost -- [--spin] [--paced] [--frames N] [--start FI]`
+//! `cargo run -p render --release --example frame_cost -- [--spin] [--paced] [--bounds] [--frames N] [--start FI]`
 //!
 //! CPU cost of the desklet's frames, without GTK: the default engine (as the app builds it) drawn by the renderer
 //! for `N` consecutive frames (default 600 = 30 s of animation) after a warm-up. Prints the mean thread CPU time
 //! (from `/proc/thread-self/schedstat`, so it does not count time the thread was not running) of `Engine::frame`
 //! alone (on a second engine) and of the whole `Renderer::draw` (which calls the engine), the mean damage, and a hash
 //! of every drawn picture (a renderer optimisation that keeps the look bit-exact keeps the hash). `--paced` sleeps
-//! between frames as the widget does (50 ms per frame), so the clock and the caches behave as in the app.
+//! between frames as the widget does (50 ms per frame), so the clock and the caches behave as in the app. `--bounds`
+//! asks for the damage as a bounding box (as the widget does).
 
 use engine::{Engine, EngineOptions, StatePatch};
 use render::Renderer;
@@ -63,6 +64,7 @@ fn main() {
     let t_new = cpu_ns() - t0;
     let m2 = rss_mb();
     let mut r = Renderer::new(800, 833);
+    r.set_bounds_only(args.iter().any(|a| a == "--bounds"));
     let t0 = cpu_ns();
     r.draw(&mut eng, start, None, &[]);
     let t_first = cpu_ns() - t0;

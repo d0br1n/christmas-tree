@@ -166,6 +166,32 @@ fn damage_covers_every_changed_pixel() {
     assert_eq!(changed_frames, 59);
 }
 
+/// `set_bounds_only` reports the bounding box of the tile damage, and draws the same pixels.
+#[test]
+fn bounds_only_damage_is_the_bounding_box() {
+    let (mut e1, mut e2) = (new_engine(), new_engine());
+    let (mut tiles, mut bounds) = (renderer(), renderer());
+    bounds.set_bounds_only(true);
+    for fi in 0..30 {
+        let d1 = tiles.draw(&mut e1, fi, None, &[]);
+        let d2 = bounds.draw(&mut e2, fi, None, &[]);
+        let bb = d1.rects.iter().fold(None::<Rect>, |b, r| {
+            Some(b.map_or(*r, |b| {
+                let (x0, y0) = (b.x.min(r.x), b.y.min(r.y));
+                let (x1, y1) = ((b.x + b.w).max(r.x + r.w), (b.y + b.h).max(r.y + r.h));
+                Rect {
+                    x: x0,
+                    y: y0,
+                    w: x1 - x0,
+                    h: y1 - y0,
+                }
+            }))
+        });
+        assert_eq!(d2.rects, bb.into_iter().collect::<Vec<_>>(), "frame {fi}");
+        assert!(tiles.pixels() == bounds.pixels(), "frame {fi}: pixels differ");
+    }
+}
+
 #[test]
 fn damage_is_small_when_still() {
     let mut eng = new_engine();
