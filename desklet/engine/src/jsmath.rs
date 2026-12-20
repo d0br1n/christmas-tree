@@ -10,6 +10,10 @@
 /// ECMAScript ToInt32 (`x | 0`): truncate, then wrap modulo 2^32. NaN and +-Infinity give 0.
 /// (Never use `x as i32` for this: it saturates.)
 pub fn to_int32(x: f64) -> i32 {
+    // fast path: inside i32's range ToInt32 is plain truncation (NaN fails the test and takes the slow path)
+    if x.abs() < 2_147_483_648.0 {
+        return x as i32;
+    }
     if !x.is_finite() {
         return 0;
     }
@@ -217,5 +221,32 @@ impl Rng {
         let mut t = imul(a ^ u(a, 15), 1 | a);
         t = t.wrapping_add(imul(t ^ u(t, 7), 61 | t)) ^ t;
         ((t ^ u(t, 14)) as u32) as f64 / 4_294_967_296.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fast path of `to_int32` agrees with the general truncate-then-wrap rule around every edge.
+    #[test]
+    fn to_int32_fast_path_is_exact() {
+        let slow = |x: f64| {
+            if !x.is_finite() {
+                return 0;
+            }
+            (x.trunc() % 4_294_967_296.0) as i64 as i32
+        };
+        let edge = 2_147_483_648.0f64;
+        let mut xs = vec![0.0, -0.0, 0.5, -0.5, 0.999, -0.999, 1.0, -1.0, 159.99, -3.7, f64::NAN];
+        for b in [edge, -edge, 2.0 * edge, 1e10, -1e10, 1e300] {
+            for d in [-1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5] {
+                xs.push(b + d);
+            }
+        }
+        xs.extend([f64::INFINITY, f64::NEG_INFINITY, f64::MAX, f64::MIN_POSITIVE]);
+        for x in xs {
+            assert_eq!(to_int32(x), slow(x), "{x}");
+        }
     }
 }

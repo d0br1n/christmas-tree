@@ -59,7 +59,6 @@ fn main() {
     let m0 = rss_mb();
     let mut eng = engine(spin);
     let m1 = rss_mb();
-    eprintln!("  cloud samples: {}", eng.stats().samples);
     let t0 = cpu_ns();
     let mut eng2 = engine(spin);
     let t_new = cpu_ns() - t0;
