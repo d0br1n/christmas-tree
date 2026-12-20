@@ -33,6 +33,8 @@ dependencies = [
  "glib",
  "gtk",
  "render",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

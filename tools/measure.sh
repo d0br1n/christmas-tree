@@ -132,11 +132,13 @@ run_widget() {
     check_free
     [[ -x $bin ]] || { echo "no binary at $bin (cargo build --release -p app)" >&2; exit 1; }
     log=$(mktemp)
-    local t0 pid first=-1 t
+    local t0 pid first=-1 t cfg
     t0=$(date +%s%N)
-    XMAS_SPIN=$spin XMAS_STATS=1 "$bin" >/dev/null 2>"$log" &
+    # an empty config dir: the widget starts from the default tree (no saved spin or position) and the real save file stays untouched
+    cfg=$(mktemp -d)
+    XDG_CONFIG_HOME=$cfg XMAS_SPIN=$spin XMAS_STATS=1 "$bin" >/dev/null 2>"$log" &
     pid=$!
-    trap 'kill "$pid" 2>/dev/null || true; rm -f "$log"' EXIT
+    trap 'kill "$pid" 2>/dev/null || true; rm -rf "$log" "$cfg"' EXIT
     # first frame: the widget prints when its first paint is done (XMAS_STATS); an older build without the knob falls
     # back to "the window is viewable" (it is drawn before it is shown)
     local seen=""

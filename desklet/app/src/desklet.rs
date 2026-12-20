@@ -4,14 +4,16 @@
 //! it below everything, out of the taskbar and alt-tab, on every workspace, and it survives Show Desktop).
 
 use std::cell::{Cell, RefCell};
+use std::f64::consts::{PI, TAU};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use engine::Engine;
+use engine::{Engine, StatePatch};
 use gtk::gdk;
 use gtk::prelude::*;
 use render::{DamageMode, Renderer};
 
+use crate::persist::{self, Rect, Saver};
 use crate::xshm::Shm;
 
 /// Window size in pixels (the renderer needs a multiple of 160 wide: 5 px cells).
@@ -27,6 +29,10 @@ const CORNER_RADIUS: i32 = 10;
 const DAMAGE_MODE: DamageMode = DamageMode::Bounds;
 /// Animation frame length.
 pub const FRAME_MS: u64 = 50;
+/// A drag turns the tree by this many half-turns per window width (`page.html:412`: `dx / w * Math.PI * 2.2`).
+const DRAG_TURNS_PI: f64 = 2.2;
+/// A press moves less than this many px (in x) and it is still a click, not a drag (`page.html:407`).
+const DRAG_DEAD_ZONE: f64 = 3.0;
 
 /// Dev knob `XMAS_STATS=1`: print the unix time of the first paint, and once a second the frames drawn and paints done
 /// so far, to stderr (`tools/measure.sh` reads them).
@@ -123,6 +129,31 @@ fn rounded_region(w: i32, h: i32, radius: i32) -> cairo::Region {
     region
 }
 
+/// What the desklet asks of the app.
+pub struct Hooks {
+    /// Double click, or *Decorate…*: open (or raise) the decorator.
+    pub decorate: Rc<dyn Fn()>,
+    /// *Quit*.
+    pub quit: Rc<dyn Fn()>,
+}
+
+/// A button-1 press, and what dragging it does.
+#[derive(Clone, Copy)]
+enum Drag {
+    /// Turns the tree.
+    Rotate {
+        /// Pointer x at the press, window coordinates.
+        x0: f64,
+        /// The tree's yaw at the press (including what spinning had added).
+        yaw0: f64,
+        /// The pointer went past the dead zone: the drag rotates the tree.
+        moved: bool,
+    },
+    /// Moves the window (*Move* was chosen). Muffin does not move a `Desktop` window on request
+    /// (`begin_move_drag` is ignored), so the window follows the pointer by `move_`, in root coordinates.
+    Move { root0: (f64, f64), win0: (i32, i32) },
+}
+
 #[derive(Clone)]
 pub struct DeskletWindow {
     window: gtk::ApplicationWindow,
@@ -135,15 +166,27 @@ pub struct DeskletWindow {
     armed: Rc<Cell<bool>>,
     /// Frames go straight to the X window through MIT-SHM once it is mapped (see `xshm`); GTK's redraw otherwise.
     shm: Rc<RefCell<Option<Shm>>>,
+    saver: Rc<Saver>,
+    hooks: Rc<Hooks>,
+    drag: Rc<Cell<Option<Drag>>>,
+    /// *Move* was chosen: the next button-1 press moves the window instead of turning the tree.
+    move_next: Rc<Cell<bool>>,
+    /// The user has moved the window: from now on its position is saved (not the one reported while mapping it).
+    user_moved: Rc<Cell<bool>>,
+    /// (type, button, time) of the last press handled: see `on_press`.
+    last_press: Rc<Cell<Option<(gdk::EventType, u32, u32)>>>,
+    /// The context menu, kept alive while it is shown.
+    menu: Rc<RefCell<Option<gtk::Menu>>>,
 }
 
 impl DeskletWindow {
-    /// Build and show the window. `on_double_click` is called for a double click on it (opens the decorator).
+    /// Build and show the window at the saved position (kept on a monitor), or on the right of the primary monitor.
     pub fn new(
         app: &gtk::Application,
         engine: Rc<RefCell<Engine>>,
         renderer: Rc<RefCell<Renderer>>,
-        on_double_click: Rc<dyn Fn()>,
+        saver: Rc<Saver>,
+        hooks: Hooks,
     ) -> DeskletWindow {
         let window = gtk::ApplicationWindow::new(app);
         window.set_title("Christmas tree");
@@ -155,10 +198,15 @@ impl DeskletWindow {
         window.set_skip_pager_hint(true);
         window.stick();
         window.set_keep_below(true);
-        window.move_(200, 100);
+        let (x, y) = start_position(saver.position());
+        window.move_(x, y);
         // NB: no set_app_paintable(): it makes GTK skip the CSS background and the window renders black.
-        // Only button events for now: pointer motion masks come with their handlers (Task 17).
-        window.add_events(gdk::EventMask::BUTTON_PRESS_MASK | gdk::EventMask::BUTTON_RELEASE_MASK);
+        // Motion only while button 1 is down (a drag): hovering sends no events.
+        window.add_events(
+            gdk::EventMask::BUTTON_PRESS_MASK
+                | gdk::EventMask::BUTTON_RELEASE_MASK
+                | gdk::EventMask::BUTTON1_MOTION_MASK,
+        );
 
         let area = gtk::DrawingArea::new();
         area.set_size_request(WIN_W as i32, WIN_H as i32);
@@ -173,6 +221,13 @@ impl DeskletWindow {
             frozen: Rc::new(Cell::new(false)),
             armed: Rc::new(Cell::new(false)),
             shm: Rc::new(RefCell::new(None)),
+            saver,
+            hooks: Rc::new(hooks),
+            drag: Rc::new(Cell::new(None)),
+            move_next: Rc::new(Cell::new(false)),
+            user_moved: Rc::new(Cell::new(false)),
+            last_press: Rc::new(Cell::new(None)),
+            menu: Rc::new(RefCell::new(None)),
         };
         desklet.renderer.borrow_mut().set_damage_mode(damage_mode());
 
@@ -184,12 +239,33 @@ impl DeskletWindow {
                 glib::Propagation::Stop
             });
         }
-        desklet.window.connect_button_press_event(move |_, ev| {
-            if ev.event_type() == gdk::EventType::DoubleButtonPress && ev.button() == 1 {
-                on_double_click();
-            }
-            glib::Propagation::Proceed
-        });
+        {
+            let d = desklet.clone();
+            desklet.window.connect_button_press_event(move |_, ev| {
+                d.on_press(ev);
+                glib::Propagation::Proceed
+            });
+            let d = desklet.clone();
+            desklet.window.connect_motion_notify_event(move |_, ev| {
+                d.on_motion(ev);
+                glib::Propagation::Proceed
+            });
+            let d = desklet.clone();
+            desklet.window.connect_button_release_event(move |_, ev| {
+                if ev.button() == 1 {
+                    d.on_release();
+                }
+                glib::Propagation::Proceed
+            });
+            let d = desklet.clone();
+            desklet.window.connect_configure_event(move |_, ev| {
+                if d.user_moved.get() {
+                    let (x, y) = ev.position();
+                    d.saver.set_position(x, y);
+                }
+                false
+            });
+        }
         desklet.window.connect_realize(|w| {
             w.shape_combine_region(Some(&rounded_region(WIN_W as i32, WIN_H as i32, CORNER_RADIUS)));
         });
@@ -250,9 +326,163 @@ impl DeskletWindow {
         }
     }
 
+    /// The frame on screen (the clock's, before the first one is drawn).
+    fn shown_fi(&self) -> i64 {
+        self.last_fi.get().unwrap_or_else(frame_index_now)
+    }
+
+    fn on_press(&self, ev: &gdk::EventButton) {
+        // Under injected (XTEST) input on this machine GTK delivers every press twice, with the same time stamp (a bare
+        // GTK3 window does too). A second menu popup would leave a pointer grab behind, so a repeat is ignored. Two real
+        // presses never share a time stamp.
+        let key = (ev.event_type(), ev.button(), ev.time());
+        if self.last_press.replace(Some(key)) == Some(key) {
+            return;
+        }
+        match (ev.event_type(), ev.button()) {
+            (gdk::EventType::ButtonPress, 1) if self.move_next.replace(false) => {
+                self.user_moved.set(true);
+                self.drag.set(Some(Drag::Move {
+                    root0: ev.root(),
+                    win0: self.window.position(),
+                }));
+            }
+            (gdk::EventType::ButtonPress, 1) => {
+                // Not stopped here: a double click must not turn the spin off, only a real drag does.
+                let e = self.engine.borrow();
+                let yaw0 = if e.state().spin {
+                    e.yaw_at(self.shown_fi())
+                } else {
+                    e.state().yaw
+                };
+                self.drag.set(Some(Drag::Rotate {
+                    x0: ev.position().0,
+                    yaw0,
+                    moved: false,
+                }));
+            }
+            (gdk::EventType::DoubleButtonPress, 1) => (self.hooks.decorate)(),
+            (gdk::EventType::ButtonPress, 3) => self.popup_menu(ev),
+            _ => {}
+        }
+    }
+
+    /// `yaw = yaw0 + dx / widget_width * 2.2 pi` (the next 50 ms tick draws it).
+    fn on_motion(&self, ev: &gdk::EventMotion) {
+        let Some(drag) = self.drag.get() else { return };
+        if !ev.state().contains(gdk::ModifierType::BUTTON1_MASK) {
+            self.drag.set(None); // the release was lost
+            self.end_move_mode();
+            return;
+        }
+        let (x0, yaw0, mut moved) = match drag {
+            Drag::Rotate { x0, yaw0, moved } => (x0, yaw0, moved),
+            Drag::Move { root0, win0 } => {
+                let (rx, ry) = ev.root();
+                self.window.move_(
+                    win0.0 + (rx - root0.0).round() as i32,
+                    win0.1 + (ry - root0.1).round() as i32,
+                );
+                return;
+            }
+        };
+        let dx = ev.position().0 - x0;
+        if !moved {
+            if dx.abs() <= DRAG_DEAD_ZONE {
+                return;
+            }
+            moved = true;
+            self.drag.set(Some(Drag::Rotate { x0, yaw0, moved }));
+            self.stop_spin();
+        }
+        let yaw = yaw0 + dx / f64::from(WIN_W) * PI * DRAG_TURNS_PI;
+        self.engine.borrow_mut().set(StatePatch {
+            yaw: Some(yaw.rem_euclid(TAU)),
+            ..StatePatch::default()
+        });
+        self.saver.touch();
+    }
+
+    fn on_release(&self) {
+        match self.drag.take() {
+            Some(Drag::Rotate { moved: true, .. }) => {
+                // dragging rebuilt the point cloud; the still tree does not need it
+                self.engine.borrow_mut().trim_memory();
+            }
+            Some(Drag::Move { .. }) => self.end_move_mode(),
+            _ => {}
+        }
+    }
+
+    /// *Move* ends with the drag it was for: the pointer is an arrow again.
+    fn end_move_mode(&self) {
+        if let Some(w) = self.window.window() {
+            w.set_cursor(None);
+        }
+    }
+
+    /// `stopSpin`: freeze the tree where it is (`yaw = yawAt(fi) mod 2 pi`, `spin = false`). Nothing when not spinning.
+    fn stop_spin(&self) {
+        let fi = self.shown_fi();
+        let mut e = self.engine.borrow_mut();
+        if e.state().spin {
+            let yaw = e.yaw_at(fi).rem_euclid(TAU);
+            e.set(StatePatch {
+                yaw: Some(yaw),
+                spin: Some(false),
+                ..StatePatch::default()
+            });
+        }
+    }
+
+    /// *Spin slowly*.
+    fn set_spin(&self, on: bool) {
+        if on {
+            self.engine.borrow_mut().set(StatePatch {
+                spin: Some(true),
+                ..StatePatch::default()
+            });
+        } else {
+            self.stop_spin();
+            self.engine.borrow_mut().trim_memory();
+        }
+        self.saver.touch();
+    }
+
+    fn popup_menu(&self, ev: &gdk::EventButton) {
+        let menu = gtk::Menu::new();
+        let decorate = gtk::MenuItem::with_label("Decorate\u{2026}");
+        let hooks = self.hooks.clone();
+        decorate.connect_activate(move |_| (hooks.decorate)());
+        let spin = gtk::CheckMenuItem::with_label("Spin slowly");
+        spin.set_active(self.engine.borrow().state().spin); // before `toggled` is connected
+        let me = self.clone();
+        spin.connect_toggled(move |i| me.set_spin(i.is_active()));
+        let mv = gtk::MenuItem::with_label("Move");
+        let me = self.clone();
+        mv.connect_activate(move |_| {
+            me.move_next.set(true);
+            // the pointer says the next drag moves the window
+            if let Some(w) = me.window.window() {
+                w.set_cursor(gdk::Cursor::for_display(&w.display(), gdk::CursorType::Fleur).as_ref());
+            }
+        });
+        let quit = gtk::MenuItem::with_label("Quit");
+        let hooks = self.hooks.clone();
+        quit.connect_activate(move |_| (hooks.quit)());
+        menu.append(&decorate);
+        menu.append(&spin);
+        menu.append(&mv);
+        menu.append(&gtk::SeparatorMenuItem::new());
+        menu.append(&quit);
+        menu.show_all();
+        menu.popup_at_pointer(Some(ev));
+        *self.menu.borrow_mut() = Some(menu);
+    }
+
     /// While frozen the animation stops (the last picture stays on screen) and the frame timer is not armed, so the
     /// widget does not wake up at all.
-    #[allow(dead_code)] // used by the menu (Task 17+)
+    #[allow(dead_code)] // used by the decorator (Task 17)
     pub fn set_frozen(&self, frozen: bool) {
         self.frozen.set(frozen);
         if !frozen && !self.armed.get() {
@@ -277,9 +507,6 @@ impl DeskletWindow {
     }
 }
 
-/// Paint the renderer's picture (premultiplied ARGB32, stride = width: Cairo's native `ARGB32` layout) onto `cr`
-/// without copying it. Cairo only touches the clip GTK set up for the exposed region. Every pixel is opaque, so the
-/// surface is declared `RGB24` (same layout, alpha byte ignored): the opaque window then takes no alpha path.
 /// How the frames' damage is cut into rectangles for the display. `XMAS_DAMAGE=tiles|bounds|bands:H:G` overrides it
 /// (for measurements; see [`DamageMode`]).
 fn damage_mode() -> DamageMode {
@@ -302,6 +529,38 @@ fn damage_mode() -> DamageMode {
             })
             .unwrap_or(default),
     }
+}
+
+/// Where the window goes at start: the saved position pulled back fully onto a monitor, else the right side of the
+/// primary monitor, vertically centred.
+fn start_position(saved: Option<(i32, i32)>) -> (i32, i32) {
+    let monitors = monitors();
+    let primary = primary_monitor().or_else(|| monitors.first().copied());
+    let (w, h) = (WIN_W as i32, WIN_H as i32);
+    match (saved, primary) {
+        (Some((x, y)), _) => persist::clamp_to_monitors(x, y, w, h, &monitors),
+        (None, Some(p)) => persist::default_position(w, h, &p),
+        (None, None) => (0, 0),
+    }
+}
+
+fn rect_of(m: &gdk::Monitor) -> Rect {
+    let g = m.geometry();
+    Rect::new(g.x(), g.y(), g.width(), g.height())
+}
+
+fn monitors() -> Vec<Rect> {
+    let Some(display) = gdk::Display::default() else {
+        return Vec::new();
+    };
+    (0..display.n_monitors())
+        .filter_map(|i| display.monitor(i))
+        .map(|m| rect_of(&m))
+        .collect()
+}
+
+fn primary_monitor() -> Option<Rect> {
+    gdk::Display::default()?.primary_monitor().map(|m| rect_of(&m))
 }
 
 /// Draw the frames into a shared-memory image shown with MIT-SHM, if the window's display can take one (see
@@ -327,6 +586,9 @@ fn detach_shm(shm: &RefCell<Option<Shm>>, renderer: &RefCell<Renderer>) {
     }
 }
 
+/// Paint the renderer's picture (premultiplied ARGB32, stride = width: Cairo's native `ARGB32` layout) onto `cr`
+/// without copying it. Cairo only touches the clip GTK set up for the exposed region. Every pixel is opaque, so the
+/// surface is declared `RGB24` (same layout, alpha byte ignored): the opaque window then takes no alpha path.
 fn paint_pixels(renderer: &Renderer, cr: &cairo::Context) {
     let (w, h) = (renderer.width() as i32, renderer.height() as i32);
     let pixels = renderer.pixels();
@@ -337,6 +599,8 @@ fn paint_pixels(renderer: &Renderer, cr: &cairo::Context) {
     // caller keeps borrowed for the whole call. The surface (and the source pattern that holds it) is dropped before
     // returning: `save`/`restore` resets the context's source, so Cairo keeps no reference to the buffer afterwards.
     // The surface is only ever read from (painted with operator Source), never written through.
+    // Never cache the ImageSurface: Cairo would keep reading a buffer that changes underneath it. If one is ever kept
+    // across frames, call `mark_dirty` on it before each paint.
     let surface = unsafe {
         cairo::ImageSurface::create_for_data_unsafe(pixels.as_ptr() as *mut u8, cairo::Format::Rgb24, w, h, stride)
     };
