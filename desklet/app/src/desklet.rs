@@ -6,6 +6,7 @@
 use std::cell::{Cell, RefCell};
 use std::f64::consts::{PI, TAU};
 use std::rc::Rc;
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{Engine, StatePatch};
@@ -98,6 +99,46 @@ pub fn frame_index_now() -> i64 {
 /// the following one, so a timer that fires early never repeats a frame).
 pub fn next_tick_delay_ms(now_ms: u64) -> u64 {
     FRAME_MS - now_ms % FRAME_MS + 1
+}
+
+/// Dev knob `XMAS_FPS_DIV=N` (N in 1..=8, default 1): draw only every Nth frame, so the widget wakes up `20 / N` times a
+/// second. Returns the divisor and, for an invalid value (which gives 1), the warning to print.
+pub fn parse_fps_div(var: Option<&str>) -> (u64, Option<String>) {
+    match var {
+        None => (1, None),
+        Some(v) => match v.parse::<u64>() {
+            Ok(n) if (1..=8).contains(&n) => (n, None),
+            _ => (
+                1,
+                Some(format!("XMAS_FPS_DIV={v:?} is not a whole number from 1 to 8; using 1")),
+            ),
+        },
+    }
+}
+
+/// The divisor from the environment, read (and a bad value reported) once.
+fn fps_div() -> u64 {
+    static DIV: OnceLock<u64> = OnceLock::new();
+    *DIV.get_or_init(|| {
+        let var = std::env::var("XMAS_FPS_DIV").ok();
+        let (n, warning) = parse_fps_div(var.as_deref());
+        if let Some(w) = warning {
+            eprintln!("xmas-tree: {w}");
+        }
+        n
+    })
+}
+
+/// [`next_tick_delay_ms`] for a widget that draws every `n`th frame: to 1 ms past the next multiple of `n` x 50 ms.
+pub fn next_tick_delay_div_ms(now_ms: u64, n: u64) -> u64 {
+    let period = FRAME_MS * n;
+    period - now_ms % period + 1
+}
+
+/// Frame `fi` rounded down to a multiple of `n` (the timer lands on one; a wake-up that is late by whole frames still
+/// shows a frame of the every-`n`th grid).
+pub fn snap_frame(fi: i64, n: u64) -> i64 {
+    fi - fi.rem_euclid(n as i64)
 }
 
 /// How many pixels row `y` of a `h` px tall window loses on each side to a corner of radius `radius`.
@@ -558,10 +599,11 @@ impl DeskletWindow {
         }
     }
 
-    /// One-shot timer for the next 50 ms wall-clock boundary; re-armed by every tick, so it never drifts against the
+    /// One-shot timer for the next 50 ms wall-clock boundary (`XMAS_FPS_DIV=N`: the next multiple of N x 50 ms); re-armed by every tick, so it never drifts against the
     /// clock the way a fixed 50 ms repeating timer does. Not re-armed while frozen or held.
     fn schedule(&self) {
-        let delay = next_tick_delay_ms(unix_ms_now());
+        let div = fps_div();
+        let delay = next_tick_delay_div_ms(unix_ms_now(), div);
         let me = self.clone();
         self.armed.set(true);
         glib::timeout_add_local_once(Duration::from_millis(delay), move || {
@@ -569,7 +611,7 @@ impl DeskletWindow {
             if me.frozen.get() || me.held.get().is_some() {
                 return;
             }
-            me.tick(frame_index_now());
+            me.tick(snap_frame(frame_index_now(), div));
             me.schedule();
         });
     }
@@ -701,6 +743,61 @@ mod tests {
         assert_eq!(next_tick_delay_ms(1000), 51);
         assert_eq!(next_tick_delay_ms(1049), 2);
         assert_eq!(next_tick_delay_ms(1050), 51);
+    }
+
+    #[test]
+    fn next_tick_delay_div_hits_the_next_multiple() {
+        // N = 1 is the plain 50 ms boundary
+        for now in [1000, 1001, 1049, 1050, 1234] {
+            assert_eq!(next_tick_delay_div_ms(now, 1), next_tick_delay_ms(now));
+        }
+        // N = 2: boundaries every 100 ms
+        assert_eq!(next_tick_delay_div_ms(1000, 2), 101);
+        assert_eq!(next_tick_delay_div_ms(1050, 2), 51);
+        assert_eq!(next_tick_delay_div_ms(1099, 2), 2);
+        assert_eq!(next_tick_delay_div_ms(1100, 2), 101);
+        // N = 4: boundaries every 200 ms
+        assert_eq!(next_tick_delay_div_ms(1000, 4), 201);
+        assert_eq!(next_tick_delay_div_ms(1000 + 123, 4), 78);
+        assert_eq!(next_tick_delay_div_ms(1199, 4), 2);
+        assert_eq!(next_tick_delay_div_ms(1200, 4), 201);
+        // the timer, re-armed at each landing, wakes exactly every N frames and always on a frame with fi % N == 0
+        for n in 1..=8u64 {
+            let mut now = 1_700_000_000_017u64;
+            let mut last = None;
+            for _ in 0..40 {
+                now += next_tick_delay_div_ms(now, n);
+                let fi = snap_frame(frame_index_at(now), n);
+                assert_eq!(fi % n as i64, 0, "n={n}");
+                assert_eq!(fi, frame_index_at(now), "on time, nothing to snap: n={n}");
+                if let Some(l) = last {
+                    assert_eq!(fi - l, n as i64, "n={n}");
+                }
+                last = Some(fi);
+            }
+        }
+    }
+
+    #[test]
+    fn snap_frame_rounds_a_late_wakeup_down_to_a_multiple() {
+        assert_eq!(snap_frame(41, 1), 41);
+        assert_eq!(snap_frame(41, 2), 40);
+        assert_eq!(snap_frame(42, 2), 42);
+        assert_eq!(snap_frame(43, 4), 40);
+        assert_eq!(snap_frame(44, 4), 44);
+    }
+
+    #[test]
+    fn fps_div_parses_1_to_8_and_falls_back_to_1() {
+        assert_eq!(parse_fps_div(None), (1, None));
+        assert_eq!(parse_fps_div(Some("1")).0, 1);
+        assert_eq!(parse_fps_div(Some("2")), (2, None));
+        assert_eq!(parse_fps_div(Some("8")), (8, None));
+        for bad in ["0", "9", "-1", "", "x", "2.5", " 2", "100"] {
+            let (n, warn) = parse_fps_div(Some(bad));
+            assert_eq!(n, 1, "{bad:?}");
+            assert!(warn.is_some_and(|w| w.contains("XMAS_FPS_DIV")), "{bad:?}");
+        }
     }
 
     #[test]

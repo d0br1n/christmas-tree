@@ -7,7 +7,12 @@
 //! `XMAS_STATS=1` prints the first paint time and a frame / paint count every second to stderr (read by
 //! `tools/measure.sh`); `XMAS_NO_SHM=1` sends frames through GTK's redraw instead of MIT-SHM (see `xshm`), and
 //! `XMAS_DAMAGE=tiles|bounds|bands:H:G` picks the damage rectangles sent each frame (see `render::DamageMode`), for
-//! A/B measurements.
+//! A/B measurements. `XMAS_FPS_DIV=N` (N in 1..=8, default 1; anything else warns and gives 1) draws only every Nth
+//! frame and wakes up `20 / N` times a second: the frame index stays the wall clock's (`unix_ms / 50`), so the
+//! animation runs at the same speed, only less smoothly. `XMAS_INSTANCE=name` (`[a-z0-9]{1,16}`; anything else
+//! warns and is ignored) appends `.dev_name` to the application id, so a second copy runs next to the first instead
+//! of forwarding to it (point it at its own `XDG_CONFIG_HOME`); `tools/side-by-side.sh` uses both to compare
+//! frame rates on screen.
 
 mod decorator;
 mod desklet;
@@ -29,6 +34,21 @@ use desklet::{DeskletWindow, Hooks, WIN_H, WIN_W};
 use persist::Saver;
 
 const APP_ID: &str = "io.github.xmastree.Desklet";
+
+/// The application id for the dev knob `XMAS_INSTANCE`: `APP_ID` alone, or `APP_ID.dev_<name>` for a name of 1 to 16
+/// of `[a-z0-9]`. A bad name gives the plain id and the warning to print.
+fn app_id(instance: Option<&str>) -> (String, Option<String>) {
+    match instance {
+        None => (APP_ID.to_string(), None),
+        Some(n) if (1..=16).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) => {
+            (format!("{APP_ID}.dev_{n}"), None)
+        }
+        Some(n) => (
+            APP_ID.to_string(),
+            Some(format!("XMAS_INSTANCE={n:?} is not 1 to 16 of [a-z0-9]; ignored")),
+        ),
+    }
+}
 /// POSIX signal numbers (glib's unix signal sources take the raw number).
 const SIGINT: i32 = 2;
 const SIGTERM: i32 = 15;
@@ -209,7 +229,12 @@ fn build(gtk_app: &gtk::Application) -> Rc<App> {
 }
 
 fn main() -> glib::ExitCode {
-    let gtk_app = gtk::Application::new(Some(APP_ID), gtk::gio::ApplicationFlags::empty());
+    let instance = std::env::var("XMAS_INSTANCE").ok();
+    let (id, warning) = app_id(instance.as_deref());
+    if let Some(w) = warning {
+        eprintln!("xmas-tree: {w}");
+    }
+    let gtk_app = gtk::Application::new(Some(&id), gtk::gio::ApplicationFlags::empty());
     let state: Rc<RefCell<Option<Rc<App>>>> = Rc::new(RefCell::new(None));
     {
         let state = state.clone();
@@ -248,6 +273,22 @@ fn main() -> glib::ExitCode {
 mod tests {
     use super::Freeze::{Open, Play};
     use super::*;
+
+    #[test]
+    fn app_id_gets_a_dev_suffix_only_for_a_valid_instance() {
+        assert_eq!(app_id(None), (APP_ID.to_string(), None));
+        assert_eq!(app_id(Some("left")).0, "io.github.xmastree.Desklet.dev_left");
+        assert_eq!(app_id(Some("a1")).1, None);
+        assert_eq!(
+            app_id(Some("0123456789abcdef")).0,
+            format!("{APP_ID}.dev_0123456789abcdef")
+        );
+        for bad in ["", "Left", "a-b", "a b", "0123456789abcdefg", "é", "a.b"] {
+            let (id, warn) = app_id(Some(bad));
+            assert_eq!(id, APP_ID, "{bad:?}");
+            assert!(warn.is_some_and(|w| w.contains("XMAS_INSTANCE")), "{bad:?}");
+        }
+    }
 
     /// Review Focus 5: rapid double-clicks, or one while the decorator is open: one window, raised.
     #[test]
