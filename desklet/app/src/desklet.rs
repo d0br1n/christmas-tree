@@ -12,6 +12,8 @@ use gtk::gdk;
 use gtk::prelude::*;
 use render::Renderer;
 
+use crate::xshm::Shm;
+
 /// Window size in pixels (the renderer needs a multiple of 160 wide: 5 px cells).
 pub const WIN_W: u32 = 800;
 pub const WIN_H: u32 = 833;
@@ -125,6 +127,8 @@ pub struct DeskletWindow {
     frozen: Rc<Cell<bool>>,
     /// The frame timer is armed (it is not while frozen).
     armed: Rc<Cell<bool>>,
+    /// Frames go straight to the X window through MIT-SHM once it is mapped (see `xshm`); GTK's redraw otherwise.
+    shm: Rc<RefCell<Option<Shm>>>,
 }
 
 impl DeskletWindow {
@@ -162,6 +166,7 @@ impl DeskletWindow {
             last_fi: Rc::new(Cell::new(None)),
             frozen: Rc::new(Cell::new(false)),
             armed: Rc::new(Cell::new(false)),
+            shm: Rc::new(RefCell::new(None)),
         };
         // one rectangle per frame: hundreds of small ones cost GTK, Xorg and the compositor far more (measured)
         desklet.renderer.borrow_mut().set_bounds_only(true);
@@ -184,6 +189,30 @@ impl DeskletWindow {
             w.shape_combine_region(Some(&rounded_region(WIN_W as i32, WIN_H as i32, CORNER_RADIUS)));
         });
 
+        {
+            let (shm, renderer) = (desklet.shm.clone(), desklet.renderer.clone());
+            desklet.window.connect_map_event(move |w, _| {
+                if shm.borrow().is_none() && std::env::var_os("XMAS_NO_SHM").is_none() {
+                    let made = w.window().and_then(|gw| Shm::new(&gw, WIN_W as usize, WIN_H as usize));
+                    if let Some(made) = made {
+                        // SAFETY: the segment holds WIN_W x WIN_H u32s and lives in `shm` until the unrealize
+                        // handler below takes the buffer back first; only the renderer writes to it, and the X
+                        // server reads it only inside `Shm::put` (which waits for it), between draws.
+                        unsafe { renderer.borrow_mut().lend_output(made.pixels()) };
+                        *shm.borrow_mut() = Some(made);
+                    }
+                }
+                glib::Propagation::Proceed
+            });
+            // the X window goes away: take the picture back and stop drawing to it (an X error on a dead window would
+            // abort GDK)
+            let (shm, renderer) = (desklet.shm.clone(), desklet.renderer.clone());
+            desklet.window.connect_unrealize(move |_| {
+                renderer.borrow_mut().reclaim_output();
+                shm.borrow_mut().take();
+            });
+        }
+
         // the first frame is drawn before the window is shown, so it never appears black
         desklet.tick(frame_index_now());
         desklet.window.show_all();
@@ -204,8 +233,12 @@ impl DeskletWindow {
             .borrow_mut()
             .draw(&mut self.engine.borrow_mut(), fi, None, &[]);
         // the bounding box of what changed (`set_bounds_only`)
+        let mut shm = self.shm.borrow_mut();
         for r in &damage.rects {
-            self.area.queue_draw_area(r.x, r.y, r.w, r.h);
+            match shm.as_mut() {
+                Some(shm) => shm.put(r.x, r.y, r.w, r.h),
+                None => self.area.queue_draw_area(r.x, r.y, r.w, r.h),
+            }
         }
     }
 

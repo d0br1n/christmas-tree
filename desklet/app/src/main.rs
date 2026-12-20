@@ -1,9 +1,11 @@
 //! `xmas-tree`: the animated Christmas-tree desklet.
 //!
 //! Dev knobs: `XMAS_SPIN=1` turns the tree's `spin` on (used to measure the cost of a turning tree); `XMAS_STATS=1` prints
-//! the first paint time and a frame / paint count every second to stderr (read by `tools/measure.sh`).
+//! the first paint time and a frame / paint count every second to stderr (read by `tools/measure.sh`); `XMAS_NO_SHM=1`
+//! sends frames through GTK's redraw instead of MIT-SHM (see `xshm`), for A/B measurements.
 
 mod desklet;
+mod xshm;
 
 use std::cell::RefCell;
 use std::rc::Rc;
