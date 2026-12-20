@@ -19,10 +19,12 @@
 use std::cell::{Cell, RefCell};
 use std::f64::consts::{PI, TAU};
 use std::rc::{Rc, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use engine::consts::COLS;
-use engine::{BrushAt, Engine, OrnType, Ornament, OrnamentPatch, OrnamentSpec, Sprite, StatePatch, Ui};
+use engine::{
+    BrushProfile, Engine, OrnType, Ornament, OrnamentPatch, OrnamentSpec, Sprite, StatePatch, StrandKind, Ui,
+};
 use gtk::gdk;
 use gtk::prelude::*;
 use render::{Atlas, DamageMode, Renderer};
@@ -47,6 +49,13 @@ const SNAP_COLOR: u32 = 0xf3c94f;
 const SNAP_ALPHA: f64 = 0.9;
 const SNAP_WIDTH: f64 = 2.0;
 const SNAP_DASH: [f64; 2] = [5.0, 4.0];
+/// The brush cursor's outline sits this far outside the cells the brush paints, as the ornaments' outlines do (a
+/// bell's snap rect is its 5 x 5 cells grown by 0.35 a side).
+const CURSOR_MARGIN: f64 = 0.35;
+/// A light string's ring reaches this far beyond its cells (a radius-1 bauble's ring is 2.3 x 1.2 cells).
+const CURSOR_RING_MARGIN: f64 = 0.7;
+/// The cursor outline is redrawn at once when the pointer reaches a new cell, at most this often (about 60 Hz).
+const CURSOR_MIN_GAP: Duration = Duration::from_millis(16);
 /// The drag-and-drop target of an ornament (in this app only; the data stays in the tree view).
 const DND_TARGET: &str = "application/x-xmas-tree-ornament";
 
@@ -128,6 +137,37 @@ fn snap_style(s: Sprite) -> Sprite {
     }
 }
 
+/// The brush cursor (a decorator-only look the user asked for, instead of `page.html`'s glyph cross-section): an outline
+/// in the snap ring's style around the cells `profile` paints with the pointer on cell `(col, row)`. Tinsel, a band,
+/// gets a rounded rectangle like the glyph ornaments'; the light string, a bulb, gets a ring like a bauble's.
+pub fn brush_outline(profile: &BrushProfile, col: f64, row: f64) -> Vec<Sprite> {
+    let Some(first) = profile.cells.first() else {
+        return Vec::new();
+    };
+    let (mut x0, mut x1, mut y0, mut y1) = (first.dx, first.dx, first.dy, first.dy);
+    for c in &profile.cells {
+        (x0, x1, y0, y1) = (x0.min(c.dx), x1.max(c.dx), y0.min(c.dy), y1.max(c.dy));
+    }
+    let (bx, by) = (col.floor(), row.floor());
+    let (w, h) = (f64::from(x1 - x0 + 1), f64::from(y1 - y0 + 1));
+    let (left, top) = (bx + f64::from(x0), by + f64::from(y0));
+    let sprite = match profile.kind {
+        StrandKind::Tinsel => Sprite::rect(
+            left - CURSOR_MARGIN,
+            top - CURSOR_MARGIN,
+            w + 2.0 * CURSOR_MARGIN,
+            h + 2.0 * CURSOR_MARGIN,
+        ),
+        StrandKind::Lights => Sprite::ring(
+            left + w / 2.0,
+            top + h / 2.0,
+            w / 2.0 + CURSOR_RING_MARGIN,
+            h / 2.0 + CURSOR_RING_MARGIN,
+        ),
+    };
+    vec![snap_style(sprite)]
+}
+
 /// What a press on the tree started.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Gesture {
@@ -184,8 +224,11 @@ pub struct TreeView {
     last_tick: Cell<Option<Instant>>,
     hover: Cell<u32>,
     selected: Cell<u32>,
-    /// The pointer's cell while a brush is pressed and the pointer is on the tree (`brushAt`).
+    /// The pointer's cell (whole numbers) while a brush is pressed and the pointer is on the tree (`brushAt`).
     brush_at: Cell<Option<(f64, f64)>>,
+    /// When the cursor outline was last drawn at once, and the timer that draws a move that came sooner.
+    cursor_drawn: Cell<Option<Instant>>,
+    cursor_timer: RefCell<Option<glib::SourceId>>,
     /// The snap outline while an ornament is carried over the tree (`extra`).
     snap: RefCell<Vec<Sprite>>,
     gesture: Cell<Gesture>,
@@ -247,6 +290,8 @@ impl TreeView {
             hover: Cell::new(0),
             selected: Cell::new(0),
             brush_at: Cell::new(None),
+            cursor_drawn: Cell::new(None),
+            cursor_timer: RefCell::new(None),
             snap: RefCell::new(Vec::new()),
             gesture: Cell::new(Gesture::None),
             carried: RefCell::new(None),
@@ -313,7 +358,10 @@ impl TreeView {
     }
 
     fn draw(&self, playing: bool) {
-        let fi = if playing { frame_index_now() } else { self.shown_fi() };
+        self.draw_at(if playing { frame_index_now() } else { self.shown_fi() });
+    }
+
+    fn draw_at(&self, fi: i64) {
         if self.last_fi.get() == Some(fi) && !self.dirty.get() {
             return;
         }
@@ -322,31 +370,67 @@ impl TreeView {
         self.last_fi.set(Some(fi));
         self.dirty.set(false);
         let ui = self.ui();
-        let snap = self.snap.borrow();
-        let damage = renderer.draw(&mut self.engine.borrow_mut(), fi, Some(&ui), &snap);
+        let mut extra = self.snap.borrow().clone();
+        extra.extend(self.cursor_outline());
+        let damage = renderer.draw(&mut self.engine.borrow_mut(), fi, Some(&ui), &extra);
         for r in &damage.rects {
             self.area.queue_draw_area(r.x, r.y, r.w, r.h);
         }
     }
 
-    /// The overlays: hover, selection and the brush cursor (`page.html:182`).
+    /// The engine's overlays: hover and selection. The brush cursor is not one of them (no `Ui.brush` cross-section):
+    /// it is [`cursor_outline`](Self::cursor_outline), drawn over the frame.
     fn ui(&self) -> Ui {
-        let brush = match (self.handles.brush.get(), self.brush_at.get()) {
-            (Some(b), Some((col, row))) => Some(BrushAt {
-                col,
-                row,
-                kind: b.kind,
-                color: b.color.to_string(),
-                width: self.engine.borrow().state().tinsel_width,
-            }),
-            _ => None,
-        };
         Ui {
             selected: self.selected.get(),
             hover: self.hover.get(),
-            brush,
             ..Ui::default()
         }
+    }
+
+    /// The brush cursor's outline at the pointer's cell, for the brush and the current *Tinsel width* (empty when no
+    /// brush is pressed or the pointer is off the tree).
+    pub fn cursor_outline(&self) -> Vec<Sprite> {
+        let (Some(b), Some((col, row))) = (self.handles.brush.get(), self.brush_at.get()) else {
+            return Vec::new();
+        };
+        let profile = {
+            let e = self.engine.borrow();
+            e.brush_profile(b.kind, b.color, e.state().tinsel_width)
+        };
+        brush_outline(&profile, col, row)
+    }
+
+    /// The cursor outline moved (or went): draw it now, on the frame on screen, unless it was drawn less than
+    /// [`CURSOR_MIN_GAP`] ago; then a one-shot timer draws it when the gap is over.
+    fn cursor_moved(self: &Rc<Self>) {
+        self.dirty.set(true);
+        if self.closed.get() || self.cursor_timer.borrow().is_some() {
+            return;
+        }
+        let since = self.cursor_drawn.get().map(|t| t.elapsed());
+        match since {
+            Some(d) if d < CURSOR_MIN_GAP => {
+                let w = Rc::downgrade(self);
+                let id = glib::timeout_add_local_once(CURSOR_MIN_GAP - d, move || {
+                    if let Some(v) = w.upgrade() {
+                        v.cursor_timer.borrow_mut().take();
+                        v.cursor_draw_now();
+                    }
+                });
+                *self.cursor_timer.borrow_mut() = Some(id);
+            }
+            _ => self.cursor_draw_now(),
+        }
+    }
+
+    fn cursor_draw_now(&self) {
+        if self.closed.get() {
+            return;
+        }
+        self.draw_at(self.shown_fi());
+        // the gap is counted from the end of a draw, so a slow draw cannot make them back to back
+        self.cursor_drawn.set(Some(Instant::now()));
     }
 
     /// An engine change by the user: save it and draw it.
@@ -582,7 +666,7 @@ impl TreeView {
     // ------------------------------------------------------------------------------------------------ pointer
 
     /// Button 1 pressed at `(x, y)` (`page.html:381-400`): paint with the brush, press an ornament, or press the sky.
-    pub fn press(&self, x: f64, y: f64, time: u32) {
+    pub fn press(self: &Rc<Self>, x: f64, y: f64, time: u32) {
         if self.last_press.replace(Some(time)) == Some(time) || self.carried.borrow().is_some() {
             return;
         }
@@ -629,7 +713,7 @@ impl TreeView {
 
     /// The pointer moved to `(x, y)` (`page.html:402-428`); `button_down`: button 1 is held. True when an ornament has
     /// just been lifted off the tree: the caller starts the drag-and-drop that carries it.
-    pub fn motion(&self, x: f64, y: f64, button_down: bool) -> bool {
+    pub fn motion(self: &Rc<Self>, x: f64, y: f64, button_down: bool) -> bool {
         let g = self.gesture.get();
         if g != Gesture::None && !button_down {
             self.cancel_gesture(); // the release was lost
@@ -713,10 +797,10 @@ impl TreeView {
     }
 
     /// The pointer left the tree (`pointerleave`).
-    pub fn leave(&self) {
+    pub fn leave(self: &Rc<Self>) {
         if self.brush_at.get().is_some() && !matches!(self.gesture.get(), Gesture::Paint { .. }) {
             self.brush_at.set(None);
-            self.dirty.set(true);
+            self.cursor_moved();
         }
         if self.hover.get() != 0 && self.gesture.get() == Gesture::None {
             self.hover.set(0);
@@ -760,21 +844,27 @@ impl TreeView {
         self.changed();
     }
 
-    /// `setBrush`: the brush cursor follows the pointer while it is on the tree.
-    fn set_brush_at(&self, x: f64, y: f64) {
-        let at = (self.handles.brush.get().is_some() && inside(x, y)).then(|| cell_at(x, y));
+    /// `setBrush`: the brush cursor follows the pointer's cell while it is on the tree.
+    fn set_brush_at(self: &Rc<Self>, x: f64, y: f64) {
+        let at = (self.handles.brush.get().is_some() && inside(x, y)).then(|| {
+            let (col, row) = cell_at(x, y);
+            (col.floor(), row.floor())
+        });
         if at != self.brush_at.get() {
             self.brush_at.set(at);
-            self.dirty.set(true);
+            self.cursor_moved();
         }
         self.update_pointer();
     }
 
     /// The brush changed (a panel button, or Esc here): `setTool`.
-    fn brush_changed(&self, _b: Option<&Brush>) {
-        self.brush_at.set(None);
+    fn brush_changed(self: &Rc<Self>, _b: Option<&Brush>) {
+        let had = self.brush_at.replace(None).is_some();
         self.hover.set(0);
         self.dirty.set(true);
+        if had {
+            self.cursor_moved();
+        }
         self.update_pointer();
     }
 
@@ -821,6 +911,9 @@ impl TreeView {
     /// free the renderer's and the ghost's buffers.
     pub fn release_buffers(&self) {
         self.closed.set(true);
+        if let Some(id) = self.cursor_timer.borrow_mut().take() {
+            id.remove();
+        }
         self.cancel_gesture();
         self.dnd_failed(true);
         self.renderer.borrow_mut().take();
@@ -1185,7 +1278,35 @@ mod tests {
         });
     }
 
-    /// The brush cursor follows the panel's brush buttons, the pointer, the brush's width and colour.
+    /// The extent `(x, y, w, h)` in cells of the cursor outline (its one rect or ring), if it shows.
+    fn outline_box(v: &TreeView) -> Option<(f64, f64, f64, f64, bool)> {
+        match v.cursor_outline().first()? {
+            Sprite::Rect {
+                x,
+                y,
+                w,
+                h,
+                dash,
+                color,
+                ..
+            } => {
+                assert_eq!(
+                    (dash.as_slice(), *color),
+                    (&SNAP_DASH[..], Some(SNAP_COLOR)),
+                    "the decoration style"
+                );
+                Some((*x, *y, *w, *h, true))
+            }
+            Sprite::Ring { x, y, rx, ry, dash, .. } => {
+                assert_eq!(dash.as_slice(), &SNAP_DASH[..]);
+                Some((x - rx, y - ry, 2.0 * rx, 2.0 * ry, false))
+            }
+            s => panic!("unexpected outline {s:?}"),
+        }
+    }
+
+    /// The brush cursor is an outline around the brush's footprint: it follows the panel's brush buttons and the
+    /// pointer's cell, and a light string's differs from tinsel's.
     #[test]
     fn brush_cursor_follows_the_brush() {
         on_gtk_thread(|| {
@@ -1194,28 +1315,95 @@ mod tests {
             let h = Harness::new(&fx);
             h.view.tick(false);
             h.view.motion(400.0, 400.0, false);
-            assert!(h.view.ui().brush.is_none(), "no brush, no cursor");
+            assert!(h.view.cursor_outline().is_empty(), "no brush, no cursor");
             h.panel.ui.brushes[2].set_active(true); // red tinsel
-            assert!(h.view.ui().brush.is_none(), "a new brush waits for the pointer");
-            h.view.motion(400.0, 400.0, false);
-            let b = h.view.ui().brush.expect("the cursor shows");
-            assert_eq!((b.col, b.row, b.color.as_str()), (80.0, 48.0, "red"));
-            assert_eq!(b.width, fx.engine.borrow().state().tinsel_width);
-            h.panel.ui.twidth.scale.set_value(4.0);
-            assert_eq!(h.view.ui().brush.map(|b| b.width), Some(4));
+            assert!(h.view.cursor_outline().is_empty(), "a new brush waits for the pointer");
+            h.view.motion(402.0, 401.0, false); // cell (80, 48)
+            let (x, y, w, _, rect) = outline_box(&h.view).expect("the cursor shows");
+            assert!(rect, "tinsel: a rounded rectangle");
+            assert!(
+                x < 80.0 && x + w > 81.0 && y < 48.0,
+                "it encloses the pointer's cell: {x} {y} {w}"
+            );
             h.view.leave();
-            assert!(h.view.ui().brush.is_none(), "it leaves with the pointer");
+            assert!(h.view.cursor_outline().is_empty(), "it leaves with the pointer");
             h.view.motion(400.0, 400.0, false);
             h.panel.ui.brushes[4].set_active(true); // light string
             assert!(
-                h.view.ui().brush.is_none(),
+                h.view.cursor_outline().is_empty(),
                 "changing the brush clears it until the pointer moves"
             );
             h.view.motion(401.0, 400.0, false);
-            assert_eq!(h.view.ui().brush.map(|b| b.kind), Some(engine::StrandKind::Lights));
+            let (.., lights_rect) = outline_box(&h.view).expect("shows");
+            assert!(!lights_rect, "a light string: a ring");
             h.panel.ui.brushes[4].set_active(false);
             h.view.motion(402.0, 400.0, false);
-            assert!(h.view.ui().brush.is_none());
+            assert!(h.view.cursor_outline().is_empty());
+        });
+    }
+
+    /// The outline grows with *Tinsel width* 1-5.
+    #[test]
+    fn brush_outline_grows_with_the_width() {
+        on_gtk_thread(|| {
+            let fx = Fixture::new("tv-width");
+            decorated(&fx);
+            let h = Harness::new(&fx);
+            h.view.tick(false);
+            h.panel.ui.brushes[0].set_active(true);
+            h.view.motion(400.0, 400.0, false);
+            let mut sizes = Vec::new();
+            for w in 1..=5 {
+                h.panel.ui.twidth.scale.set_value(f64::from(w));
+                let (_, _, bw, bh, _) = outline_box(&h.view).expect("shows");
+                sizes.push(bw * bh);
+            }
+            assert!(sizes.windows(2).all(|p| p[1] >= p[0]), "never shrinks: {sizes:?}");
+            assert!(sizes[4] > sizes[0], "width 5 is bigger than width 1: {sizes:?}");
+        });
+    }
+
+    /// While the outline shows, no `Ui.brush` cross-section goes into the engine's frame: its cells are those of the
+    /// frame without a brush.
+    #[test]
+    fn brush_cursor_paints_no_cross_section() {
+        on_gtk_thread(|| {
+            let fx = Fixture::new("tv-nocross");
+            decorated(&fx);
+            let h = Harness::new(&fx);
+            h.view.tick(false);
+            h.panel.ui.brushes[0].set_active(true);
+            h.panel.ui.twidth.scale.set_value(5.0);
+            h.view.motion(400.0, 400.0, false);
+            assert!(!h.view.cursor_outline().is_empty(), "the outline shows");
+            let ui = h.view.ui();
+            assert!(ui.brush.is_none(), "no Ui.brush");
+            let mut e = fx.engine.borrow_mut();
+            let with = e.frame(17, Some(&ui)).clone();
+            let without = e.frame(17, None).clone();
+            assert!(with.ch == without.ch && with.fg == without.fg && with.bg == without.bg);
+        });
+    }
+
+    /// A new cell redraws the outline at once, at most about 60 times a second: a second move within that waits for
+    /// a short timer, not for the 50 ms tick.
+    #[test]
+    fn brush_outline_redraws_at_once_rate_limited() {
+        on_gtk_thread(|| {
+            let fx = Fixture::new("tv-rate");
+            decorated(&fx);
+            let h = Harness::new(&fx);
+            h.view.hold(4242);
+            h.view.tick(false);
+            h.panel.ui.brushes[0].set_active(true);
+            let before = h.view.pixels();
+            h.view.motion(400.0, 400.0, false);
+            let first = h.view.pixels();
+            assert!(first != before, "drawn at once, no tick");
+            h.view.motion(450.0, 400.0, false);
+            assert!(h.view.pixels() == first, "a second move within 16 ms waits");
+            crate::gtk_test::pump(std::time::Duration::from_millis(40));
+            assert!(h.view.pixels() != first, "and is drawn by the short timer");
         });
     }
 
