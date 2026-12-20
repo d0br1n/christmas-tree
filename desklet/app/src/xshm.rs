@@ -7,8 +7,8 @@
 //! it into the window's pixmap and the compositor gets the damage as usual. GTK still paints the window on exposes
 //! (the draw handler stays).
 //!
-//! Only used on X11 with MIT-SHM on a local display, for a depth-24 window; otherwise [`Shm::new`] returns `None`
-//! and the widget uses GTK's path.
+//! Only used on X11 with MIT-SHM on a local display, for a depth-24 window at scale factor 1; otherwise [`Shm::new`]
+//! returns `None` and the widget uses GTK's path.
 
 use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void};
 use std::ptr;
@@ -117,7 +117,8 @@ impl Shm {
     /// of the renderer's layout (not X11, no MIT-SHM, a remote display, not a 24-bit `xRGB` little-endian visual).
     pub fn new(window: &gtk::gdk::Window, w: usize, h: usize) -> Option<Shm> {
         let display = window.display();
-        if !display.type_().name().contains("X11") {
+        // the image is in device pixels: with a scale factor GTK's path (which scales) has to stay
+        if !display.type_().name().contains("X11") || window.scale_factor() != 1 {
             return None;
         }
         let visual = window.visual();
