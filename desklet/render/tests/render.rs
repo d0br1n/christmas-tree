@@ -454,7 +454,8 @@ fn shapes_draw_inside_their_bounds_only() {
     assert!(diff(&before, r.pixels()).is_empty());
 }
 
-/// Drawing into lent memory gives the same pictures, and taking the buffer back keeps the picture.
+/// Drawing into lent memory gives the same pictures (still, then turning), and taking the buffer back keeps the
+/// picture.
 #[test]
 fn lent_output_draws_the_same() {
     let (mut e1, mut e2) = (new_engine(), new_engine());
@@ -468,6 +469,14 @@ fn lent_output_draws_the_same() {
         own.draw(&mut e1, fi, None, &[]);
         lent.draw(&mut e2, fi, None, &[]);
         assert!(own.pixels() == lent.pixels(), "frame {fi}");
+        if fi == 10 {
+            for e in [&mut e1, &mut e2] {
+                e.set(StatePatch {
+                    spin: Some(true),
+                    ..StatePatch::default()
+                });
+            }
+        }
     }
     lent.reclaim_output();
     assert!(mem.as_slice() == own.pixels(), "the lent memory holds the picture");
