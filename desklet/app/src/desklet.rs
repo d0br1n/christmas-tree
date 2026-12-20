@@ -161,8 +161,12 @@ pub struct DeskletWindow {
     engine: Rc<RefCell<Engine>>,
     renderer: Rc<RefCell<Renderer>>,
     last_fi: Rc<Cell<Option<i64>>>,
+    /// The decorator is open: nothing is drawn at all.
     frozen: Rc<Cell<bool>>,
-    /// The frame timer is armed (it is not while frozen).
+    /// *Pause* is on: the tree does not animate (no frame timer, no wake-ups) but stays at this frame, and is drawn
+    /// again at it whenever something changes (a drag, the menu's *Spin slowly*, the decorator closing).
+    held: Rc<Cell<Option<i64>>>,
+    /// The frame timer is armed (it is not while frozen or held).
     armed: Rc<Cell<bool>>,
     /// Frames go straight to the X window through MIT-SHM once it is mapped (see `xshm`); GTK's redraw otherwise.
     shm: Rc<RefCell<Option<Shm>>>,
@@ -182,6 +186,21 @@ pub struct DeskletWindow {
 impl DeskletWindow {
     /// Build and show the window at the saved position (kept on a monitor), or on the right of the primary monitor.
     pub fn new(
+        app: &gtk::Application,
+        engine: Rc<RefCell<Engine>>,
+        renderer: Rc<RefCell<Renderer>>,
+        saver: Rc<Saver>,
+        hooks: Hooks,
+    ) -> DeskletWindow {
+        let desklet = DeskletWindow::build(app, engine, renderer, saver, hooks);
+        desklet.window.show_all();
+        desklet.schedule();
+        stats_start();
+        desklet
+    }
+
+    /// The window, with its first frame drawn, not shown yet (tests use it as is).
+    pub(crate) fn build(
         app: &gtk::Application,
         engine: Rc<RefCell<Engine>>,
         renderer: Rc<RefCell<Renderer>>,
@@ -219,6 +238,7 @@ impl DeskletWindow {
             renderer,
             last_fi: Rc::new(Cell::new(None)),
             frozen: Rc::new(Cell::new(false)),
+            held: Rc::new(Cell::new(None)),
             armed: Rc::new(Cell::new(false)),
             shm: Rc::new(RefCell::new(None)),
             saver,
@@ -293,9 +313,6 @@ impl DeskletWindow {
 
         // the first frame is drawn before the window is shown, so it never appears black
         desklet.tick(frame_index_now());
-        desklet.window.show_all();
-        desklet.schedule();
-        stats_start();
         desklet
     }
 
@@ -304,6 +321,11 @@ impl DeskletWindow {
         if self.frozen.get() || self.last_fi.get() == Some(fi) {
             return;
         }
+        self.draw_frame(fi);
+    }
+
+    /// Draw frame `fi` (even if it is the one on screen: the engine may have changed) and show what changed.
+    fn draw_frame(&self, fi: i64) {
         self.last_fi.set(Some(fi));
         stats_frame();
         let damage = self
@@ -327,7 +349,7 @@ impl DeskletWindow {
     }
 
     /// The frame on screen (the clock's, before the first one is drawn).
-    fn shown_fi(&self) -> i64 {
+    pub(crate) fn shown_fi(&self) -> i64 {
         self.last_fi.get().unwrap_or_else(frame_index_now)
     }
 
@@ -395,12 +417,17 @@ impl DeskletWindow {
             self.drag.set(Some(Drag::Rotate { x0, yaw0, moved }));
             self.stop_spin();
         }
-        let yaw = yaw0 + dx / f64::from(WIN_W) * PI * DRAG_TURNS_PI;
+        self.rotate_to(yaw0 + dx / f64::from(WIN_W) * PI * DRAG_TURNS_PI);
+    }
+
+    /// Turn the tree to `yaw`, save it, and show it (at once when the tree is held; the next tick draws it otherwise).
+    pub(crate) fn rotate_to(&self, yaw: f64) {
         self.engine.borrow_mut().set(StatePatch {
             yaw: Some(yaw.rem_euclid(TAU)),
             ..StatePatch::default()
         });
         self.saver.touch();
+        self.redraw_held();
     }
 
     fn on_release(&self) {
@@ -442,11 +469,14 @@ impl DeskletWindow {
                 spin: Some(true),
                 ..StatePatch::default()
             });
+            self.saver.touch();
+            self.redraw_held();
         } else {
             self.stop_spin();
+            self.saver.touch();
+            self.redraw_held();
             self.engine.borrow_mut().trim_memory();
         }
-        self.saver.touch();
     }
 
     fn popup_menu(&self, ev: &gdk::EventButton) {
@@ -480,24 +510,63 @@ impl DeskletWindow {
         *self.menu.borrow_mut() = Some(menu);
     }
 
-    /// While frozen the animation stops (the last picture stays on screen) and the frame timer is not armed, so the
-    /// widget does not wake up at all.
+    /// While frozen (the decorator is open) nothing is drawn: the last picture stays on screen and the frame timer is
+    /// not armed, so the widget does not wake up at all. Unfreezing resumes what it was doing: animating, or holding.
     pub fn set_frozen(&self, frozen: bool) {
         self.frozen.set(frozen);
-        if !frozen && !self.armed.get() {
+        if !frozen && self.held.get().is_none() && !self.armed.get() {
             self.schedule();
         }
     }
 
+    /// *Pause*: stop animating (the frame timer ends, so the widget does not wake up) and show frame `fi`, which is
+    /// drawn now even if it is on screen already (the settings may have changed). From here on [`redraw_held`] draws
+    /// it again whenever something changes. Also unfreezes.
+    ///
+    /// [`redraw_held`]: DeskletWindow::redraw_held
+    pub fn hold(&self, fi: i64) {
+        self.held.set(Some(fi));
+        self.frozen.set(false);
+        self.draw_frame(fi);
+    }
+
+    /// Animate again (after *Pause*): unfreezes and restarts the frame timer.
+    pub fn play(&self) {
+        self.held.set(None);
+        self.set_frozen(false);
+    }
+
+    /// The renderer's picture (tests).
+    #[cfg(test)]
+    pub fn pixels(&self) -> Vec<u32> {
+        self.renderer.borrow().pixels().to_vec()
+    }
+
+    /// *Pause* is on (tests).
+    #[cfg(test)]
+    pub fn is_held(&self) -> bool {
+        self.held.get().is_some()
+    }
+
+    /// While held: draw the held frame again, for a change that is not an animation tick. Nothing otherwise.
+    fn redraw_held(&self) {
+        if self.frozen.get() {
+            return;
+        }
+        if let Some(fi) = self.held.get() {
+            self.draw_frame(fi);
+        }
+    }
+
     /// One-shot timer for the next 50 ms wall-clock boundary; re-armed by every tick, so it never drifts against the
-    /// clock the way a fixed 50 ms repeating timer does. Not re-armed while frozen.
+    /// clock the way a fixed 50 ms repeating timer does. Not re-armed while frozen or held.
     fn schedule(&self) {
         let delay = next_tick_delay_ms(unix_ms_now());
         let me = self.clone();
         self.armed.set(true);
         glib::timeout_add_local_once(Duration::from_millis(delay), move || {
             me.armed.set(false);
-            if me.frozen.get() {
+            if me.frozen.get() || me.held.get().is_some() {
                 return;
             }
             me.tick(frame_index_now());

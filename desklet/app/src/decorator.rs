@@ -93,6 +93,9 @@ impl PreviewView {
     }
 }
 
+/// A `connect_closed` callback.
+type ClosedCallback = Box<dyn Fn(i64)>;
+
 struct Inner {
     window: gtk::Window,
     view: Rc<PreviewView>,
@@ -102,7 +105,7 @@ struct Inner {
     /// The stylesheet added for the screen, removed on close.
     css: Option<gtk::CssProvider>,
     closed: Cell<bool>,
-    on_closed: RefCell<Vec<Box<dyn Fn()>>>,
+    on_closed: RefCell<Vec<ClosedCallback>>,
 }
 
 /// The decorator window. Cheap to clone; the app keeps one while it is open.
@@ -188,8 +191,9 @@ impl DecoratorWindow {
         self.inner.window.present();
     }
 
-    /// `f` runs once when the window is closed (destroyed), after its tree view has let go of its renderer.
-    pub fn connect_closed(&self, f: impl Fn() + 'static) {
+    /// `f` runs once when the window is closed (destroyed), after its tree view has let go of its renderer. It is given
+    /// the frame the tree view showed last.
+    pub fn connect_closed(&self, f: impl Fn(i64) + 'static) {
         self.inner.on_closed.borrow_mut().push(Box::new(f));
     }
 
@@ -220,9 +224,10 @@ impl Inner {
         if let (Some(css), Some(screen)) = (&self.css, gdk::Screen::default()) {
             gtk::StyleContext::remove_provider_for_screen(&screen, css);
         }
+        let fi = self.view.shown_fi();
         let callbacks = std::mem::take(&mut *self.on_closed.borrow_mut());
         for f in callbacks {
-            f();
+            f(fi);
         }
     }
 
@@ -410,7 +415,7 @@ mod tests {
             let d = DecoratorWindow::new(engine, saver, Rc::default());
             let closed = Rc::new(Cell::new(0));
             let c = closed.clone();
-            d.connect_closed(move || c.set(c.get() + 1));
+            d.connect_closed(move |_| c.set(c.get() + 1));
             assert!(d.inner.view.renderer.borrow().is_some());
             d.close();
             assert_eq!(closed.get(), 1);

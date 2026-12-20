@@ -47,15 +47,36 @@ struct App {
 
 type DecoratorSlot = Rc<RefCell<Option<DecoratorWindow>>>;
 
+/// What the desklet is asked to do around the decorator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Freeze {
+    /// The decorator is open: draw nothing.
+    Open,
+    /// The decorator is closed and Pause is off: animate (showing the changes).
+    Play,
+    /// The decorator is closed and Pause is on: show the changes as this frame (the one the decorator showed), then hold
+    /// it without animating (see [`DeskletWindow::hold`]).
+    Hold(i64),
+}
+
+/// The desklet's side of [`Freeze`].
+fn desklet_control(desklet: DeskletWindow) -> Rc<dyn Fn(Freeze)> {
+    Rc::new(move |f| match f {
+        Freeze::Open => desklet.set_frozen(true),
+        Freeze::Play => desklet.play(),
+        Freeze::Hold(fi) => desklet.hold(fi),
+    })
+}
+
 /// What opening a decorator needs from the app.
 #[derive(Clone)]
 struct DecoratorCtx {
     engine: Rc<RefCell<Engine>>,
     saver: Rc<Saver>,
-    /// Freeze / unfreeze the desklet's animation.
-    set_frozen: Rc<dyn Fn(bool)>,
-    /// The decorator's Pause: the desklet stays frozen after the decorator closes while it is set. Never saved; the app
-    /// starts playing.
+    /// What the desklet does: see [`Freeze`].
+    desklet: Rc<dyn Fn(Freeze)>,
+    /// The decorator's Pause: after the decorator closes the desklet holds one frame while it is set. Never saved; the
+    /// app starts playing.
     paused: Rc<Cell<bool>>,
 }
 
@@ -73,19 +94,24 @@ fn open_or_raise<T>(slot: &RefCell<Option<T>>, make: impl FnOnce() -> T, raise: 
 
 /// Open the decorator in `slot`, or `raise` the one that is open. While it is open the desklet holds its last frame
 /// (frames are not rendered twice). When it is closed the slot is emptied (a later double click opens a new one), the
-/// desklet animates again and shows the changes (unless Pause is on: then it holds until Play is pressed in a decorator), they are saved, and the point cloud the edits rebuilt (about 12 MB;
-/// the memory budget is measured with the decorator closed) is dropped, unless the tree turns and needs it.
+/// desklet shows the changes and animates again (unless Pause is on: then it shows them on the one frame it holds, until
+/// Play is pressed in a decorator), they are saved, and the point cloud the edits rebuilt (about 12 MB; the memory
+/// budget is measured with the decorator closed) is dropped, unless the tree turns and needs it.
 fn open_decorator_in(slot: &DecoratorSlot, ctx: &DecoratorCtx, raise: impl FnOnce(&DecoratorWindow)) {
     let make = || {
-        (ctx.set_frozen)(true);
+        (ctx.desklet)(Freeze::Open);
         let window = DecoratorWindow::new(ctx.engine.clone(), ctx.saver.clone(), ctx.paused.clone());
         let (slot, ctx) = (Rc::downgrade(slot), ctx.clone());
-        window.connect_closed(move || {
+        window.connect_closed(move |fi| {
             if let Some(slot) = slot.upgrade() {
                 let closed = slot.borrow_mut().take();
                 drop(closed);
             }
-            (ctx.set_frozen)(ctx.paused.get());
+            (ctx.desklet)(if ctx.paused.get() {
+                Freeze::Hold(fi)
+            } else {
+                Freeze::Play
+            });
             ctx.saver.touch();
             ctx.saver.flush();
             if !ctx.engine.borrow().state().spin {
@@ -168,10 +194,7 @@ fn build(gtk_app: &gtk::Application) -> Rc<App> {
     let decorator_ctx = DecoratorCtx {
         engine,
         saver: saver.clone(),
-        set_frozen: {
-            let desklet = desklet.clone();
-            Rc::new(move |frozen| desklet.set_frozen(frozen))
-        },
+        desklet: desklet_control(desklet.clone()),
         paused: Rc::new(Cell::new(false)),
     };
     let app = Rc::new(App {
@@ -223,6 +246,7 @@ fn main() -> glib::ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use super::Freeze::{Open, Play};
     use super::*;
 
     /// Review Focus 5: rapid double-clicks, or one while the decorator is open: one window, raised.
@@ -259,11 +283,11 @@ mod tests {
                 ornaments: 0,
             })));
             let saver = Saver::new(dir.join("tree.json"), engine.clone(), AppPrefs::default());
-            let frozen_log: Rc<RefCell<Vec<bool>>> = Rc::default();
+            let frozen_log: Rc<RefCell<Vec<Freeze>>> = Rc::default();
             let ctx = DecoratorCtx {
                 engine: engine.clone(),
                 saver: saver.clone(),
-                set_frozen: {
+                desklet: {
                     let log = frozen_log.clone();
                     Rc::new(move |f| log.borrow_mut().push(f))
                 },
@@ -278,7 +302,7 @@ mod tests {
             open();
             assert!(slot.borrow().is_some());
             assert_eq!(raised.get(), 3, "every request raises the one window");
-            assert_eq!(*frozen_log.borrow(), [true], "frozen once, when it was made");
+            assert_eq!(*frozen_log.borrow(), [Open], "frozen once, when it was made");
 
             // an edit in the decorator, then close it
             engine.borrow_mut().set(StatePatch {
@@ -289,25 +313,45 @@ mod tests {
             let window = slot.borrow().clone().expect("open");
             window.close();
             assert!(slot.borrow().is_none(), "the slot is emptied when the window is closed");
-            assert_eq!(*frozen_log.borrow(), [true, false], "the desklet animates again");
+            assert_eq!(*frozen_log.borrow(), [Open, Play], "the desklet animates again");
             assert!(!saver.is_dirty(), "closing saved the changes");
             assert!(dir.join("tree.json").exists());
 
             // a later double click opens a new window
             open();
             assert!(slot.borrow().is_some());
-            assert_eq!(*frozen_log.borrow(), [true, false, true]);
+            assert_eq!(*frozen_log.borrow(), [Open, Play, Open]);
             let window = slot.borrow().clone().expect("open");
             window.close();
             assert!(slot.borrow().is_none());
-            assert_eq!(*frozen_log.borrow(), [true, false, true, false]);
+            assert_eq!(*frozen_log.borrow(), [Open, Play, Open, Play]);
             let _ = std::fs::remove_dir_all(&dir);
         });
     }
 
-    /// Pause holds the desklet after the decorator closes, until Play is pressed in a decorator (and is never saved).
+    /// A hidden desklet on `engine` (nothing is shown), wired to the app's controls as `build` does.
+    fn hidden_desklet(engine: &Rc<RefCell<Engine>>, saver: &Rc<Saver>) -> (DeskletWindow, Rc<dyn Fn(Freeze)>) {
+        let app = gtk::Application::new(None, gtk::gio::ApplicationFlags::NON_UNIQUE);
+        let hooks = Hooks {
+            decorate: Rc::new(|| {}),
+            quit: Rc::new(|| {}),
+        };
+        let desklet = DeskletWindow::build(
+            &app,
+            engine.clone(),
+            Rc::new(RefCell::new(Renderer::new(WIN_W, WIN_H))),
+            saver.clone(),
+            hooks,
+        );
+        let control = desklet_control(desklet.clone());
+        (desklet, control)
+    }
+
+    /// Pause holds the desklet after the decorator closes, until Play is pressed in a decorator, and never saves.
+    /// While held it does not animate, but it shows the changes: the decorator's edits as it closes, a drag, the menu's
+    /// *Spin slowly*.
     #[test]
-    fn pause_holds_the_desklet_until_play() {
+    fn pause_holds_the_desklet_and_still_shows_changes() {
         use persist::AppPrefs;
         gtk_test::on_gtk_thread(|| {
             let dir = std::env::temp_dir().join(format!("xmas-tree-main-pause-{}", std::process::id()));
@@ -316,40 +360,70 @@ mod tests {
                 ornaments: 0,
             })));
             let saver = Saver::new(dir.join("tree.json"), engine.clone(), AppPrefs::default());
-            let frozen_log: Rc<RefCell<Vec<bool>>> = Rc::default();
+            let (desklet, control) = hidden_desklet(&engine, &saver);
+            let log: Rc<RefCell<Vec<Freeze>>> = Rc::default();
             let ctx = DecoratorCtx {
-                engine,
+                engine: engine.clone(),
                 saver,
-                set_frozen: {
-                    let log = frozen_log.clone();
-                    Rc::new(move |f| log.borrow_mut().push(f))
+                desklet: {
+                    let (log, control) = (log.clone(), control.clone());
+                    Rc::new(move |f| {
+                        log.borrow_mut().push(f);
+                        control(f);
+                    })
                 },
                 paused: Rc::new(Cell::new(false)),
             };
             let slot: DecoratorSlot = Rc::new(RefCell::new(None));
             let open = || open_decorator_in(&slot, &ctx, |_| {});
             let current = || slot.borrow().clone().expect("open");
+            let pixels = || desklet.pixels();
+            let before = pixels();
 
+            // edit in the decorator, pause, close: the desklet shows the edit and holds
             open();
+            engine.borrow_mut().set(StatePatch {
+                snow: Some(0.0),
+                icicles: Some(false),
+                lights: Some(false),
+                ..StatePatch::default()
+            });
+            assert_eq!(pixels(), before, "the desklet is frozen while the decorator is open");
             current().press_play(); // Pause
             assert!(ctx.paused.get());
             current().close();
-            assert_eq!(
-                *frozen_log.borrow(),
-                [true, true],
-                "closing with Pause on leaves the desklet frozen"
+            let held_fi = match log.borrow().last() {
+                Some(Freeze::Hold(fi)) => *fi,
+                other => panic!("closing with Pause on holds a frame, got {other:?}"),
+            };
+            assert!(desklet.is_held());
+            let after_close = pixels();
+            assert_ne!(
+                after_close, before,
+                "the desklet shows the decorator's edits after it closes"
             );
+            assert_eq!(desklet.shown_fi(), held_fi);
+            gtk_test::pump(std::time::Duration::from_millis(250));
+            assert_eq!(pixels(), after_close, "held: no animation");
+            assert_eq!(desklet.shown_fi(), held_fi);
 
+            // a drag while held turns the tree on screen
+            desklet.rotate_to(1.0);
+            let dragged = pixels();
+            assert_ne!(dragged, after_close, "a drag while held shows the new yaw at once");
+            assert_eq!(engine.borrow().state().yaw, 1.0);
+            assert_eq!(desklet.shown_fi(), held_fi, "still the held frame");
+
+            // reopen (still paused), Play, close: it animates again
             open();
             assert!(ctx.paused.get(), "the pause is still on in the reopened decorator");
             current().press_play(); // Play
             assert!(!ctx.paused.get());
             current().close();
-            assert_eq!(
-                *frozen_log.borrow(),
-                [true, true, true, false],
-                "Play unfreezes it when the decorator closes"
-            );
+            assert_eq!(log.borrow().last(), Some(&Freeze::Play));
+            assert!(!desklet.is_held());
+            gtk_test::pump(std::time::Duration::from_millis(250));
+            assert_ne!(desklet.shown_fi(), held_fi, "animating again");
 
             // never saved: the file has no such key
             let text = std::fs::read_to_string(dir.join("tree.json")).expect("saved on close");
