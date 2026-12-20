@@ -15,3 +15,7 @@ base64 = "0.22"
 serde_json = "1"
 # permissive (MIT/Apache-2.0): the `render_png` example
 png = "0.17"
+
+[features]
+# per-phase wall-clock timers in `Renderer::draw` and the engine's `compose` (profiling: the `frame_cost` example prints them)
+phase-timers = ["engine/phase-timers"]

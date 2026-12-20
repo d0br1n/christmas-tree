@@ -263,10 +263,16 @@ impl Core {
         let fa = fi;
         let fi = fa.rem_euclid(NFRAMES);
         let yaw = self.yaw_at(fi);
+        #[cfg(feature = "phase-timers")]
+        let mut tt = std::time::Instant::now();
         self.ensure(yaw);
+        #[cfg(feature = "phase-timers")]
+        crate::compose::phase::mark(12, &mut tt);
         let mut f = std::mem::take(&mut self.frame_out);
         let mut s = std::mem::take(&mut self.frame_scratch);
         self.draw_frame(&mut f, &mut s, fa, fi, ui);
+        #[cfg(feature = "phase-timers")]
+        crate::compose::phase::mark(13, &mut tt);
         self.frame_out = f;
         self.frame_scratch = s;
         &self.frame_out

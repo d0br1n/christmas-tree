@@ -13,6 +13,50 @@ use crate::consts::{ASP, CA, COLS, CX, FOL_PAL, KEY, LKEY, LRIM, N, RIM, ROWS, S
 use crate::jsmath::{atan2, clamp, cos, hash, hypot, js_max, js_min, mix3, norm3, pow, sin, smooth, to_int32};
 use crate::{Core, GridRef};
 
+/// Wall-clock time per phase of `compose`, summed (feature `phase-timers`, for profiling).
+#[cfg(feature = "phase-timers")]
+pub mod phase {
+    use std::cell::RefCell;
+    use std::time::Instant;
+
+    pub const NAMES: [&str; 14] = [
+        "copy",
+        "render_tree",
+        "strings",
+        "strands",
+        "ornaments",
+        "icicles",
+        "rest",
+        "rt:shadow",
+        "rt:project",
+        "rt:shade",
+        "rt:occlusion",
+        "rt:cells",
+        "frame:ensure",
+        "frame:draw",
+    ];
+    thread_local!(static MS: RefCell<[f64; 14]> = const { RefCell::new([0.0; 14]) });
+
+    /// Add the time since `*t` to phase `i` and restart `*t`.
+    pub fn mark(i: usize, t: &mut Instant) {
+        let n = Instant::now();
+        MS.with(|p| p.borrow_mut()[i] += (n - *t).as_secs_f64() * 1e3);
+        *t = n;
+    }
+    /// The sums so far (ms), and reset them.
+    pub fn take() -> [f64; 14] {
+        MS.with(|p| std::mem::take(&mut *p.borrow_mut()))
+    }
+}
+
+/// `phase!(i, t)`: [`phase::mark`] when profiling, nothing otherwise.
+macro_rules! phase {
+    ($i:expr, $t:ident) => {
+        #[cfg(feature = "phase-timers")]
+        phase::mark($i, &mut $t);
+    };
+}
+
 /// `RAMP`: glyph ramp per brightness band, four glyphs each (picked by a texture hash).
 const RAMP: [&[u8; 4]; 8] = [b" .  ", b".,.'", b":;:,", b"=+-=", b"*+x*", b"%&%x", b"#W#%", b"@#@W"];
 
@@ -267,7 +311,10 @@ impl Core {
         let (c, s) = (cos(yaw), sin(yaw));
         let (ca, sa) = (*CA, *SA);
         let (lkey, lrim) = (*LKEY, *LRIM);
+        #[cfg(feature = "phase-timers")]
+        let mut tt = std::time::Instant::now();
         self.sm.splat_tree_shadow(&self.cloud, yaw);
+        phase!(7, tt);
         self.zb.copy_from_slice(&self.bg.zb);
         self.sidx.fill(-1);
         self.occlusion.prep(yaw, &self.ornaments);
@@ -289,6 +336,7 @@ impl Core {
             }
             self.occlusion.accumulate(i, fx, fy, dep);
         }
+        phase!(8, tt);
         let sc = &mut self.scratch;
         sc.fk.fill(0);
         for i in 0..N {
@@ -343,6 +391,7 @@ impl Core {
             sc.fup[i] = (-ny) as f32;
             sc.fsh[i] = sh as f32;
         }
+        phase!(9, tt);
         let zb = &self.zb;
         for i in 0..N {
             if sc.fk[i] == 0 {
@@ -377,6 +426,7 @@ impl Core {
                 1.0,
             ) as f32;
         }
+        phase!(10, tt);
         let mask: Vec<f32> = sc.fk.iter().map(|&k| k as f32).collect();
         let fvb = blur_field(&sc.fv, &mask, 2, 1);
         let wild = self.state.messy;
@@ -495,10 +545,13 @@ impl Core {
                 pack(tone([bc[0] * 0.22, bc[1] * 0.24, bc[2] * 0.24])) as i32
             };
         }
+        phase!(11, tt);
     }
 
     /// `compose(yaw)`: base layers, tree, strings, user strands, ornaments, icicles, the star topper; bumps `version`.
     pub fn compose(&mut self, yaw: f64) {
+        #[cfg(feature = "phase-timers")]
+        let mut tt = std::time::Instant::now();
         self.sch.copy_from_slice(&self.bg.ch);
         self.sfg.copy_from_slice(&self.bg.fg);
         self.sbg.copy_from_slice(&self.bg.bg);
@@ -512,12 +565,18 @@ impl Core {
         self.glint_cells.clear();
         self.orn_box.clear();
         self.orn_vis.clear();
+        phase!(0, tt);
         self.render_tree(yaw);
+        phase!(1, tt);
         self.cur_kind = 1;
         self.draw_strings(yaw);
+        phase!(2, tt);
         self.draw_user_strands(yaw);
+        phase!(3, tt);
         self.draw_ornaments(yaw);
+        phase!(4, tt);
         self.draw_icicles(yaw);
+        phase!(5, tt);
         // keep only the bulbs and tinsel cells that survived later decorations
         let (dkind, dz) = (&self.dkind, &self.dz);
         self.bulbs.retain(|b| dkind[b.i] == 1 && dz[b.i] == b.dep);
@@ -532,6 +591,7 @@ impl Core {
             self.dz[t.i] = 50.0;
             self.owner[t.i] = -1;
         }
+        phase!(6, tt);
         self.composed_yaw = yaw;
         self.version += 1;
         self.dirty = false;

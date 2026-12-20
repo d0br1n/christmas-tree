@@ -35,6 +35,49 @@
 //! clipped to it.
 
 pub mod atlas;
+
+/// Wall-clock time per phase of [`Renderer::draw`], summed over all draws (feature `phase-timers`, for profiling:
+/// `perf` is not available to normal users on the target machine).
+#[cfg(feature = "phase-timers")]
+pub mod phase {
+    use std::cell::RefCell;
+    use std::time::Instant;
+
+    pub const NAMES: [&str; 12] = [
+        "engine",
+        "sync_static",
+        "mark_cells",
+        "glows_diff",
+        "sprites_mark",
+        "extract",
+        "restore",
+        "touched",
+        "glows",
+        "sprites",
+        "touched:base",
+        "touched:glyphs",
+    ];
+    thread_local!(static MS: RefCell<[f64; 12]> = const { RefCell::new([0.0; 12]) });
+
+    /// Add the time since `*t` to phase `i` and restart `*t`.
+    pub fn mark(i: usize, t: &mut Instant) {
+        let n = Instant::now();
+        MS.with(|p| p.borrow_mut()[i] += (n - *t).as_secs_f64() * 1e3);
+        *t = n;
+    }
+    /// The sums so far (ms), and reset them.
+    pub fn take() -> [f64; 12] {
+        MS.with(|p| std::mem::take(&mut *p.borrow_mut()))
+    }
+}
+
+/// `phase!(i, t)`: [`phase::mark`] when profiling, nothing otherwise.
+macro_rules! phase {
+    ($i:expr, $t:ident) => {
+        #[cfg(feature = "phase-timers")]
+        phase::mark($i, &mut $t);
+    };
+}
 mod shapes;
 mod sky;
 
@@ -745,9 +788,13 @@ impl Renderer {
     /// to `eng` in between: calling it on a fresh renderer gives identical pixels. (The first call, or one after the
     /// static grid changed a lot, damages the whole window.)
     pub fn draw(&mut self, eng: &mut Engine, fi: i64, ui: Option<&Ui>, extra: &[Sprite]) -> Damage {
+        #[cfg(feature = "phase-timers")]
+        let mut tt = std::time::Instant::now();
         let (fr, st) = eng.frame_with_static(fi, ui);
+        phase!(0, tt);
         self.tiles.fill(0);
         let full_static = self.sync_static(&st);
+        phase!(1, tt);
         let g = &self.g;
         let cols = g.cols as usize;
 
@@ -783,6 +830,7 @@ impl Renderer {
             self.touched_flag[i as usize] = 0;
         }
 
+        phase!(2, tt);
         // ---- glows: a merge diff of the sorted lists marks what appeared or went away
         self.glows.clear();
         self.glows.extend(fr.glows.iter().cloned());
@@ -812,6 +860,7 @@ impl Renderer {
             }
         }
 
+        phase!(3, tt);
         // ---- sprites: the frame's, then the caller's; changed by position
         let n_sprites = fr.sprites.len() + extra.len();
         let sprite = |k: usize| {
@@ -839,6 +888,7 @@ impl Renderer {
             }
         }
 
+        phase!(4, tt);
         // ---- the damage
         let set = self.tiles.iter().filter(|&&t| t != 0).count();
         if full_static || set * 100 * (TILE * TILE) as usize > FULL_DAMAGE_PERCENT * (g.w * g.h) as usize {
@@ -859,6 +909,7 @@ impl Renderer {
         // from the static picture, redraw the touched cells from the frame grid, then the glows and the sprites
         // (in list order), each only over the damaged tiles inside its own bounds. Every pixel belongs to one band and
         // to one run, so nothing is drawn twice.
+        phase!(5, tt);
         let stride = g.w as usize;
         let mut first_run = 0;
         for y0 in (0..g.h).step_by(BAND as usize) {
@@ -873,6 +924,7 @@ impl Renderer {
                     out[lo..hi].copy_from_slice(&stat[lo..hi]);
                 }
             });
+            phase!(6, tt);
             // touched-cell runs are in row order: skip those entirely above the band, stop at the first below it
             while first_run < self.runs.len() && g.footprint(i32::from(self.runs[first_run].0), 0, 0).bottom() <= y0 {
                 first_run += 1;
@@ -886,15 +938,20 @@ impl Renderer {
                 if q.is_empty() {
                     continue;
                 }
+                phase!(7, tt);
                 base_region(g, &self.sky, q, &fr.bg, st.bg, &mut self.out, Some(&self.base));
+                phase!(10, tt);
                 glyphs(g, &mut self.cache, &mut self.atlas, &fr.ch, &fr.fg, q, &mut self.out);
+                phase!(11, tt);
             }
+            phase!(7, tt);
             for (gl, gr) in self.glows.iter().zip(&self.glow_rects) {
                 if let Some(gr) = gr.map(|gr| gr.intersect(band)).filter(|gr| !gr.is_empty()) {
                     let out = &mut self.out;
                     tile_runs(&self.tiles, self.tw, gr, |r| draw_glow(g, gl, r, out));
                 }
             }
+            phase!(8, tt);
             for k in 0..n_sprites {
                 if let Some(sr) = self.sprite_rects[k]
                     .map(|sr| sr.intersect(band))
@@ -906,6 +963,7 @@ impl Renderer {
                     });
                 }
             }
+            phase!(9, tt);
         }
 
         // ---- remember this frame for the next
