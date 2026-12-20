@@ -253,20 +253,20 @@ impl Geo {
 
 // ================================================================================================ pixels
 
-#[inline]
-fn div255(v: u32) -> u32 {
-    let v = v + 128;
-    (v + (v >> 8)) >> 8
-}
-
 /// Source-over of colour `c` (0xRRGGBB) with coverage `a` (0..=255) onto opaque `d`.
 #[inline]
 fn blend(d: u32, c: u32, a: u32) -> u32 {
     if a >= 255 {
         return 0xff00_0000 | c;
     }
-    let ch = |s: u32| div255(((d >> s) & 255) * (255 - a) + ((c >> s) & 255) * a) << s;
-    0xff00_0000 | ch(16) | ch(8) | ch(0)
+    // red and blue in two 16-bit lanes of one multiply, green alone; each lane is `div255(d * (255 - a) + c * a)`
+    // exactly (lane values stay below 65536, so no lane carries into the next)
+    let na = 255 - a;
+    let lanes = |d: u32, c: u32| {
+        let v = d * na + c * a + 0x0080_0080;
+        ((v + ((v >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff
+    };
+    0xff00_0000 | lanes(d & 0x00ff_00ff, c & 0x00ff_00ff) | lanes((d >> 8) & 255, (c >> 8) & 255) << 8
 }
 
 /// Fixed-point blend for float coverages (sprite backgrounds).
@@ -305,18 +305,29 @@ fn base_region(g: &Geo, sky: &Sky, r: Rect, fills: &[i32], sbg: &[i32], dst: &mu
         }
         let wb = 3 - wa;
         let row = y as usize * stride;
-        for c in c0..=c1 {
-            let (ba, bb) = (ga[c], gb[c]);
-            let (x0, x1) = (r.x.max(c as i32 * g.cw), r.right().min((c as i32 + 1) * g.cw));
-            let (lo, hi) = (row + x0 as usize, row + x1 as usize);
-            if fast.is_some() && same_a[c] && same_b[c] {
-                dst[lo..hi].copy_from_slice(&fast.unwrap_or_default()[lo..hi]);
+        let mix = |ca: u32, cb: u32| {
+            let ch = |s: u32| (wa * ((ca >> s) & 255) + wb * ((cb >> s) & 255) + 1) / 3;
+            0xff00_0000 | ch(16) << 16 | ch(8) << 8 | ch(0)
+        };
+        let mut c = c0;
+        while c <= c1 {
+            let x0 = r.x.max(c as i32 * g.cw);
+            if let Some(fast) = fast.filter(|_| same_a[c] && same_b[c]) {
+                // a run of cells that show the static fills: one copy from the finished base layer
+                let mut e = c + 1;
+                while e <= c1 && same_a[e] && same_b[e] {
+                    e += 1;
+                }
+                let x1 = r.right().min(e as i32 * g.cw);
+                let (lo, hi) = (row + x0 as usize, row + x1 as usize);
+                dst[lo..hi].copy_from_slice(&fast[lo..hi]);
+                c = e;
                 continue;
             }
-            let mix = |ca: u32, cb: u32| {
-                let ch = |s: u32| (wa * ((ca >> s) & 255) + wb * ((cb >> s) & 255) + 1) / 3;
-                0xff00_0000 | ch(16) << 16 | ch(8) << 8 | ch(0)
-            };
+            let x1 = r.right().min((c as i32 + 1) * g.cw);
+            let (lo, hi) = (row + x0 as usize, row + x1 as usize);
+            let (ba, bb) = (ga[c], gb[c]);
+            c += 1;
             if ba >= 0 && bb >= 0 {
                 // two fills: one colour for the whole run
                 dst[lo..hi].fill(mix(ba as u32 & 0xff_ffff, bb as u32 & 0xff_ffff));
@@ -409,17 +420,24 @@ fn blit(m: &Mask, ox: i32, oy: i32, clip: Rect, c: u32, opa: u32, dst: &mut [u32
     if clip.is_empty() {
         return;
     }
+    let n = clip.w as usize;
+    let mx = (clip.x - ox - m.ox) as usize;
     for y in clip.y..clip.bottom() {
-        let mrow = ((y - oy - m.oy) as usize) * m.w as usize;
-        let drow = y as usize * stride;
-        for x in clip.x..clip.right() {
-            let mut a = u32::from(m.a[mrow + (x - ox - m.ox) as usize]);
-            if opa < 255 {
-                a = (a * opa + 127) / 255;
+        let mrow = ((y - oy - m.oy) as usize) * m.w as usize + mx;
+        let drow = y as usize * stride + clip.x as usize;
+        let (ms, ds) = (&m.a[mrow..mrow + n], &mut dst[drow..drow + n]);
+        if opa >= 255 {
+            for (&a, d) in ms.iter().zip(ds) {
+                if a != 0 {
+                    *d = blend(*d, c, u32::from(a));
+                }
             }
-            if a != 0 {
-                let d = &mut dst[drow + x as usize];
-                *d = blend(*d, c, a);
+        } else {
+            for (&a, d) in ms.iter().zip(ds) {
+                let a = (u32::from(a) * opa + 127) / 255;
+                if a != 0 {
+                    *d = blend(*d, c, a);
+                }
             }
         }
     }
@@ -585,8 +603,13 @@ fn draw_glow(g: &Geo, gl: &Glow, clip: Rect, out: &mut [u32]) {
         ((gl.y + 0.5) * g.ch) as f32,
         (gl.r * f64::from(g.cw)) as f32,
     );
-    // canvas clamps alpha to 0..=1
-    let (a, inv) = ((gl.a as f32).clamp(0.0, 1.0), 1.0 / rad);
+    // canvas clamps alpha to 0..=1 (a NaN alpha adds nothing, as before: `NaN as i32` is 0)
+    let a = if gl.a.is_nan() {
+        0.0
+    } else {
+        (gl.a as f32).clamp(0.0, 1.0)
+    };
+    let inv = 1.0 / rad;
     let rgb = gl.rgb.map(|c| f32::from(c) * a);
     let mut al = [0.0f32; CHUNK];
     for y in r.y..r.bottom() {
@@ -610,7 +633,13 @@ fn draw_glow(g: &Geo, gl: &Glow, clip: Rect, out: &mut [u32]) {
                 *v = (1.0 - (dx * dx + dy * dy).sqrt() * inv).max(0.0);
             }
             for (o, &al) in row[xs as usize..xs as usize + n].iter_mut().zip(&al[..n]) {
-                let add = |s: u32, c: f32| (((*o >> s) & 255) + (c * al + 0.5) as i32 as u32).min(255) << s;
+                // `c * al + 0.5` is in 0..=255.5 (0 <= c <= 255, 0 <= al <= 1: `max` drops a NaN), so truncating it
+                // needs no saturation
+                let add = |s: u32, c: f32| {
+                    // SAFETY: the value is finite and in 0..=255.5, inside i32's range
+                    let v = unsafe { (c * al + 0.5).to_int_unchecked::<i32>() } as u32;
+                    (((*o >> s) & 255) + v).min(255) << s
+                };
                 *o = 0xff00_0000 | add(16, rgb[0]) | add(8, rgb[1]) | add(0, rgb[2]);
             }
         }
@@ -1091,6 +1120,25 @@ mod tests {
         assert!(share[99] >= 23);
         assert_eq!((g.ya(1), g.ya(2), g.ya(3), g.ya(99)), (8, 16, 25, 825));
         assert_eq!((g.yb(0), g.yb(1), g.yb(2)), (9, 17, 25));
+    }
+
+    /// `blend` is exactly the per-channel `round(d (255 - a) / 255 + c a / 255)` (Jim Blinn's div255) for every
+    /// channel value and coverage.
+    #[test]
+    fn blend_is_exact_per_channel() {
+        let div255 = |v: u32| {
+            let v = v + 128;
+            (v + (v >> 8)) >> 8
+        };
+        for a in 0..=255u32 {
+            for dc in 0..=255u32 {
+                for cc in 0..=255u32 {
+                    let want = (div255(dc * (255 - a) + cc * a) * 0x01_0101) | 0xff00_0000;
+                    let got = blend(0xff00_0000 | (dc * 0x01_0101), cc * 0x01_0101, a);
+                    assert_eq!(got, want, "a {a} d {dc} c {cc}");
+                }
+            }
+        }
     }
 
     fn overlaps(rects: &[Rect]) -> bool {
