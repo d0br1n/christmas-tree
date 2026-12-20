@@ -1,6 +1,7 @@
 //! `xmas-tree`: the animated Christmas-tree desklet.
 //!
-//! Dev knob: `XMAS_SPIN=1` turns the tree's `spin` on (used to measure the cost of a turning tree).
+//! Dev knobs: `XMAS_SPIN=1` turns the tree's `spin` on (used to measure the cost of a turning tree); `XMAS_STATS=1` prints
+//! the first paint time and a frame / paint count every second to stderr (read by `tools/measure.sh`).
 
 mod desklet;
 

@@ -17,9 +17,52 @@ pub const WIN_W: u32 = 800;
 pub const WIN_H: u32 = 833;
 /// Radius of the rounded window corners.
 const CORNER_RADIUS: i32 = 10;
-/// Animation frame length, and the number of damage rects above which one whole-window redraw is cheaper.
+/// Animation frame length.
 pub const FRAME_MS: u64 = 50;
-const MAX_DAMAGE_RECTS: usize = 48;
+
+/// Dev knob `XMAS_STATS=1`: print the unix time of the first paint, and once a second the frames drawn and paints done
+/// so far, to stderr (`tools/measure.sh` reads them).
+struct Stats {
+    on: bool,
+    frames: Cell<u64>,
+    paints: Cell<u64>,
+}
+
+thread_local!(static STATS: Stats = Stats {
+    on: std::env::var_os("XMAS_STATS").is_some_and(|v| v == "1"),
+    frames: Cell::new(0),
+    paints: Cell::new(0),
+});
+
+fn stats_frame() {
+    STATS.with(|s| s.frames.set(s.frames.get() + 1));
+}
+
+fn stats_paint() {
+    STATS.with(|s| {
+        s.paints.set(s.paints.get() + 1);
+        if s.on && s.paints.get() == 1 {
+            eprintln!("xmas-tree: first paint at unix_ms={}", unix_ms_now());
+        }
+    });
+}
+
+fn stats_start() {
+    if !STATS.with(|s| s.on) {
+        return;
+    }
+    glib::timeout_add_seconds_local(1, || {
+        STATS.with(|s| {
+            eprintln!(
+                "xmas-tree: stats unix_ms={} frames={} paints={}",
+                unix_ms_now(),
+                s.frames.get(),
+                s.paints.get()
+            )
+        });
+        glib::ControlFlow::Continue
+    });
+}
 
 /// The animation frame index of a wall-clock time in unix milliseconds.
 pub fn frame_index_at(unix_ms: u64) -> i64 {
@@ -80,6 +123,8 @@ pub struct DeskletWindow {
     renderer: Rc<RefCell<Renderer>>,
     last_fi: Rc<Cell<Option<i64>>>,
     frozen: Rc<Cell<bool>>,
+    /// The frame timer is armed (it is not while frozen).
+    armed: Rc<Cell<bool>>,
 }
 
 impl DeskletWindow {
@@ -102,12 +147,8 @@ impl DeskletWindow {
         window.set_keep_below(true);
         window.move_(200, 100);
         // NB: no set_app_paintable(): it makes GTK skip the CSS background and the window renders black.
-        window.add_events(
-            gdk::EventMask::BUTTON_PRESS_MASK
-                | gdk::EventMask::BUTTON_RELEASE_MASK
-                | gdk::EventMask::POINTER_MOTION_MASK
-                | gdk::EventMask::BUTTON1_MOTION_MASK,
-        );
+        // Only button events for now: pointer motion masks come with their handlers (Task 17).
+        window.add_events(gdk::EventMask::BUTTON_PRESS_MASK | gdk::EventMask::BUTTON_RELEASE_MASK);
 
         let area = gtk::DrawingArea::new();
         area.set_size_request(WIN_W as i32, WIN_H as i32);
@@ -120,12 +161,16 @@ impl DeskletWindow {
             renderer,
             last_fi: Rc::new(Cell::new(None)),
             frozen: Rc::new(Cell::new(false)),
+            armed: Rc::new(Cell::new(false)),
         };
+        // one rectangle per frame: hundreds of small ones cost GTK, Xorg and the compositor far more (measured)
+        desklet.renderer.borrow_mut().set_bounds_only(true);
 
         {
             let renderer = desklet.renderer.clone();
             desklet.area.connect_draw(move |_, cr| {
                 paint_pixels(&renderer.borrow(), cr);
+                stats_paint();
                 glib::Propagation::Stop
             });
         }
@@ -143,6 +188,7 @@ impl DeskletWindow {
         desklet.tick(frame_index_now());
         desklet.window.show_all();
         desklet.schedule();
+        stats_start();
         desklet
     }
 
@@ -152,32 +198,38 @@ impl DeskletWindow {
             return;
         }
         self.last_fi.set(Some(fi));
+        stats_frame();
         let damage = self
             .renderer
             .borrow_mut()
             .draw(&mut self.engine.borrow_mut(), fi, None, &[]);
-        if damage.rects.len() > MAX_DAMAGE_RECTS {
-            // hundreds of small rects cost more to queue and clip than repainting the (opaque) window
-            self.area.queue_draw();
-        } else {
-            for r in &damage.rects {
-                self.area.queue_draw_area(r.x, r.y, r.w, r.h);
-            }
+        // the bounding box of what changed (`set_bounds_only`)
+        for r in &damage.rects {
+            self.area.queue_draw_area(r.x, r.y, r.w, r.h);
         }
     }
 
-    /// While frozen the animation stops (the last picture stays on screen).
+    /// While frozen the animation stops (the last picture stays on screen) and the frame timer is not armed, so the
+    /// widget does not wake up at all.
     #[allow(dead_code)] // used by the menu (Task 17+)
     pub fn set_frozen(&self, frozen: bool) {
         self.frozen.set(frozen);
+        if !frozen && !self.armed.get() {
+            self.schedule();
+        }
     }
 
     /// One-shot timer for the next 50 ms wall-clock boundary; re-armed by every tick, so it never drifts against the
-    /// clock the way a fixed 50 ms repeating timer does.
+    /// clock the way a fixed 50 ms repeating timer does. Not re-armed while frozen.
     fn schedule(&self) {
         let delay = next_tick_delay_ms(unix_ms_now());
         let me = self.clone();
+        self.armed.set(true);
         glib::timeout_add_local_once(Duration::from_millis(delay), move || {
+            me.armed.set(false);
+            if me.frozen.get() {
+                return;
+            }
             me.tick(frame_index_now());
             me.schedule();
         });
@@ -185,19 +237,20 @@ impl DeskletWindow {
 }
 
 /// Paint the renderer's picture (premultiplied ARGB32, stride = width: Cairo's native `ARGB32` layout) onto `cr`
-/// without copying it. Cairo only touches the clip GTK set up for the exposed region.
+/// without copying it. Cairo only touches the clip GTK set up for the exposed region. Every pixel is opaque, so the
+/// surface is declared `RGB24` (same layout, alpha byte ignored): the opaque window then takes no alpha path.
 fn paint_pixels(renderer: &Renderer, cr: &cairo::Context) {
     let (w, h) = (renderer.width() as i32, renderer.height() as i32);
     let pixels = renderer.pixels();
     assert_eq!(pixels.len(), (w * h) as usize);
-    let stride = cairo::Format::ARgb32.stride_for_width(w as u32).unwrap_or(w * 4);
+    let stride = cairo::Format::Rgb24.stride_for_width(w as u32).unwrap_or(w * 4);
     assert_eq!(stride, w * 4);
     // SAFETY: the pointer addresses `h * stride` readable bytes (asserted above) that live in the renderer, which the
     // caller keeps borrowed for the whole call. The surface (and the source pattern that holds it) is dropped before
     // returning: `save`/`restore` resets the context's source, so Cairo keeps no reference to the buffer afterwards.
     // The surface is only ever read from (painted with operator Source), never written through.
     let surface = unsafe {
-        cairo::ImageSurface::create_for_data_unsafe(pixels.as_ptr() as *mut u8, cairo::Format::ARgb32, w, h, stride)
+        cairo::ImageSurface::create_for_data_unsafe(pixels.as_ptr() as *mut u8, cairo::Format::Rgb24, w, h, stride)
     };
     let Ok(surface) = surface else { return };
     let _ = cr.save();
