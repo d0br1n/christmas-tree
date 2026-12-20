@@ -160,8 +160,10 @@ pub const MARGIN_B: i32 = 1;
 const TILE: i32 = 4;
 /// Rows of device pixels drawn together (a multiple of `TILE`).
 const BAND: i32 = 64;
-/// `n > NN * 0.1` of `syncStatic`: a new view repaints the static layers whole.
-const FULL_STATIC_FRACTION: usize = 10;
+/// A static change of more than half the cells repaints the static layers whole (the first draw). `syncStatic` does
+/// that above 10 %, but for a turning tree (whose every frame is a new view) repainting only the changed cells costs a
+/// seventh as much, damages about a third of the window instead of all of it, and gives the same pixels.
+const FULL_STATIC_FRACTION: usize = 2;
 /// More than this share of the window damaged (percent) = one full-window rectangle.
 const FULL_DAMAGE_PERCENT: usize = 60;
 

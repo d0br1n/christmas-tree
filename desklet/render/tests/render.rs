@@ -260,8 +260,8 @@ fn assert_same_as_fresh(r: &Renderer, eng: &mut Engine, fi: i64, what: &str) {
     );
 }
 
-/// The static grid changes under the renderer: a few cells (an ornament, a setting) repaint a region, a new view
-/// angle repaints everything; both must equal a fresh paint.
+/// The static grid changes under the renderer: a few cells (an ornament, a setting) or a new view angle repaint
+/// the cells that changed; every result must equal a fresh paint.
 #[test]
 fn static_changes_repaint_exactly() {
     let mut eng = new_engine();
@@ -291,8 +291,13 @@ fn static_changes_repaint_exactly() {
         yaw: Some(0.4),
         ..StatePatch::default()
     });
+    // a new view repaints only the cells it changed (not the whole window, as `syncStatic` does), and the damage
+    // still covers every pixel that changed
+    let before = r.pixels().to_vec();
     let d = r.draw(&mut eng, 6, None, &[]);
-    assert_eq!(area(&d), i64::from(W) * i64::from(H), "a new view repaints everything");
+    for (x, y) in diff(&before, r.pixels()) {
+        assert!(inside(&d, x, y), "yaw: changed pixel ({x}, {y}) outside the damage");
+    }
     assert_same_as_fresh(&r, &mut eng, 6, "yaw");
     eng.set(StatePatch {
         spin: Some(true),
