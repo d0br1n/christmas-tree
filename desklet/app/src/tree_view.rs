@@ -224,6 +224,8 @@ impl TreeView {
         area.set_size_request(WIN_W as i32, WIN_H as i32);
         area.set_halign(gtk::Align::Center);
         area.set_valign(gtk::Align::Start);
+        // a press takes the keyboard focus from a slider or a list, so Delete and Esc then reach the tree
+        area.set_can_focus(true);
         area.add_events(
             gdk::EventMask::BUTTON_PRESS_MASK
                 | gdk::EventMask::BUTTON_RELEASE_MASK
@@ -842,8 +844,9 @@ impl TreeView {
             glib::Propagation::Stop
         }));
         area.connect_button_press_event(
-            weak!(self, or glib::Propagation::Proceed, |v, _a, ev: &gdk::EventButton| {
+            weak!(self, or glib::Propagation::Proceed, |v, a, ev: &gdk::EventButton| {
                 if ev.event_type() == gdk::EventType::ButtonPress && ev.button() == 1 {
+                    a.grab_focus();
                     let (x, y) = ev.position();
                     v.press(x, y, ev.time());
                 }
