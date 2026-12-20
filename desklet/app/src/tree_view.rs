@@ -196,6 +196,8 @@ pub struct TreeView {
     /// The selection box is being set from the selection: its handlers must not write back.
     syncing: Cell<bool>,
     closed: Cell<bool>,
+    /// A chip drag has begun: the click that may follow it places nothing (`dragMoved`).
+    chip_dragged: Cell<bool>,
 }
 
 /// A weak-capturing handler (as `panel.rs`'s): no reference cycle between the widgets and the view. Once the view is
@@ -252,6 +254,7 @@ impl TreeView {
             pointer: Cell::new(None),
             syncing: Cell::new(false),
             closed: Cell::new(false),
+            chip_dragged: Cell::new(false),
         });
         view.connect_area();
         view.connect_panel();
@@ -552,6 +555,11 @@ impl TreeView {
         self.update_pointer();
     }
 
+    /// A chip drag has begun (`dragMoved = true`).
+    pub fn chip_drag_began(&self) {
+        self.chip_dragged.set(true);
+    }
+
     /// The ghost: the carried ornament at the tree's cell size, held at its anchor cell's centre.
     fn ghost(&self) -> Option<cairo::ImageSurface> {
         let carried = self.carried.borrow();
@@ -716,6 +724,14 @@ impl TreeView {
         }
     }
 
+    /// The pointer was taken away mid-gesture (`pointercancel`: a broken grab, the window losing the focus or being
+    /// unmapped): the gesture ends as if released nowhere. A strand is finished; the tree stops turning.
+    pub fn pointer_lost(&self) {
+        if self.gesture.get() != Gesture::None {
+            self.cancel_gesture();
+        }
+    }
+
     /// A gesture ends without its release (lost, or the window closes): a strand is finished, nothing is selected.
     fn cancel_gesture(&self) {
         if let Gesture::Paint { id, .. } = self.gesture.replace(Gesture::None) {
@@ -872,6 +888,12 @@ impl TreeView {
                 glib::Propagation::Stop
             }),
         );
+        area.connect_grab_broken_event(
+            weak!(self, or glib::Propagation::Proceed, |v, _a, _ev: &gdk::EventGrabBroken| {
+                v.pointer_lost();
+                glib::Propagation::Proceed
+            }),
+        );
         area.connect_leave_notify_event(
             weak!(self, or glib::Propagation::Proceed, |v, _a, _ev: &gdk::EventCrossing| {
                 v.leave();
@@ -936,16 +958,28 @@ impl TreeView {
             let b = &chip.button;
             b.drag_source_set(gdk::ModifierType::BUTTON1_MASK, &targets, gdk::DragAction::COPY);
             b.connect_clicked(weak!(self, |v, _b| {
-                v.place_somewhere(&item.spec(v.bauble_size()));
+                if !v.chip_dragged.replace(false) {
+                    v.place_somewhere(&item.spec(v.bauble_size()));
+                }
             }));
             b.connect_drag_begin(weak!(self, |v, _b, ctx: &gdk::DragContext| {
+                v.chip_drag_began();
                 v.begin_palette_drag(item.spec(v.bauble_size()));
                 v.set_drag_icon(ctx);
             }));
             b.connect_drag_failed(
                 weak!(self, or glib::Propagation::Proceed, |v, _b, _ctx, r: gtk::DragResult| v.on_drag_failed(r)),
             );
-            b.connect_drag_end(weak!(self, |v, _b, _ctx| v.dnd_end()));
+            b.connect_drag_end(weak!(self, |v, _b, _ctx| {
+                v.dnd_end();
+                // `setTimeout(() => { dragMoved = false; }, 0)`: a click that ends the drag comes before this runs
+                let w = Rc::downgrade(&v);
+                glib::idle_add_local_once(move || {
+                    if let Some(v) = w.upgrade() {
+                        v.chip_dragged.set(false);
+                    }
+                });
+            }));
         }
         h.selcol.connect_changed(weak!(self, |v, _c| v.recolour()));
         h.selrm.connect_clicked(weak!(self, |v, _b| v.remove_selected()));
@@ -1297,5 +1331,57 @@ mod tests {
         assert_eq!(name_of(&o), "teal bauble");
         o.kind = OrnType::Cane;
         assert_eq!(name_of(&o), "candy cane");
+    }
+
+    /// A broken pointer grab mid-stroke (a workspace switch, an unmap, another grab: the page's `pointercancel`) ends
+    /// the strand: it is kept, and the tree stops turning and the strand stops growing.
+    #[test]
+    fn broken_grab_ends_the_stroke() {
+        on_gtk_thread(|| {
+            let fx = Fixture::new("tv-grab");
+            decorated(&fx);
+            let h = Harness::new(&fx);
+            h.view.tick(false);
+            h.panel.ui.brushes[0].set_active(true);
+            h.view.press(400.0, 400.0, 50);
+            h.view.motion(440.0, 420.0, true);
+            h.view.paint_step(0.05);
+            let _: bool = h
+                .view
+                .widget()
+                .emit_by_name("grab-broken-event", &[&gdk::Event::new(gdk::EventType::GrabBroken)]);
+            assert_eq!(h.view.gesture.get(), Gesture::None, "the stroke is over");
+            let (strands, pts) = {
+                let e = fx.engine.borrow();
+                (
+                    e.strands().len(),
+                    e.strands().iter().map(|s| s.pts.len()).sum::<usize>(),
+                )
+            };
+            assert_eq!(strands, 1, "the strand painted so far is kept");
+            let yaw = fx.engine.borrow().state().yaw;
+            h.view.paint_step(0.1);
+            h.view.tick(false);
+            h.view.paint_step(0.1);
+            assert_eq!(fx.engine.borrow().state().yaw, yaw, "the tree no longer turns");
+            let after: usize = fx.engine.borrow().strands().iter().map(|s| s.pts.len()).sum();
+            assert_eq!(after, pts, "the strand no longer grows");
+        });
+    }
+
+    /// The page guards a chip's click with `dragMoved`: a click that ends a drag does not also place an ornament.
+    #[test]
+    fn chip_click_after_a_drag_places_nothing() {
+        on_gtk_thread(|| {
+            let fx = Fixture::new("tv-chipdrag");
+            let h = Harness::new(&fx);
+            h.view.tick(false);
+            let chip = h.panel.handles().palette[0].button.clone();
+            h.view.chip_drag_began();
+            chip.clicked();
+            assert!(fx.engine.borrow().ornaments().is_empty(), "the drag's click is ignored");
+            chip.clicked();
+            assert_eq!(fx.engine.borrow().ornaments().len(), 1, "the next click places one");
+        });
     }
 }

@@ -123,6 +123,22 @@ impl DecoratorWindow {
                 _ => glib::Propagation::Proceed,
             });
         }
+        // losing the focus or being unmapped ends a stroke (`pointercancel`): no runaway strand while the window is away
+        {
+            let w = Rc::downgrade(&inner);
+            inner.window.connect_focus_out_event(move |_, _| {
+                if let Some(i) = w.upgrade() {
+                    i.view.pointer_lost();
+                }
+                glib::Propagation::Proceed
+            });
+            let w = Rc::downgrade(&inner);
+            inner.window.connect_unmap(move |_| {
+                if let Some(i) = w.upgrade() {
+                    i.view.pointer_lost();
+                }
+            });
+        }
         // the first frame is drawn before the window is shown
         inner.view.tick(!inner.paused.get());
         inner.schedule();
@@ -368,6 +384,41 @@ mod tests {
             assert_eq!(closed.get(), 1);
             assert!(!d.inner.view.has_renderer());
             d.inner.tick(); // a late tick draws nothing and does not panic
+        });
+    }
+
+    /// The window losing the focus or being unmapped mid-stroke ends the stroke (no runaway strand while it is away).
+    #[test]
+    fn focus_out_or_unmap_ends_a_stroke() {
+        on_gtk_thread(|| {
+            let fx = Fixture::new("dfocus");
+            *fx.engine.borrow_mut() = Engine::new(engine::EngineOptions::default());
+            let d = DecoratorWindow::new(fx.engine.clone(), fx.saver.clone(), Rc::new(Cell::new(true)));
+            let i = &d.inner;
+            i.window.realize(); // an X window exists to unmap; it is never mapped, so nothing shows
+            i.panel.ui.brushes[0].set_active(true);
+            for (k, lose) in [
+                (&|w: &gtk::Window| {
+                    let _: bool = w.emit_by_name("focus-out-event", &[&gdk::Event::new(gdk::EventType::FocusChange)]);
+                }) as &dyn Fn(&gtk::Window),
+                &|w: &gtk::Window| w.emit_by_name::<()>("unmap", &[]),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                i.view.press(400.0, 400.0, 60 + k as u32);
+                i.view.motion(440.0, 420.0, true);
+                i.view.paint_step(0.05);
+                lose(&i.window);
+                let yaw = fx.engine.borrow().state().yaw;
+                i.view.paint_step(0.1);
+                assert_eq!(
+                    fx.engine.borrow().state().yaw,
+                    yaw,
+                    "case {k}: the tree no longer turns"
+                );
+            }
+            assert_eq!(fx.engine.borrow().strands().len(), 2, "both strands are kept");
         });
     }
 
