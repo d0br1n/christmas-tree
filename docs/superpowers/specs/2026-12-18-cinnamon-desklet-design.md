@@ -266,6 +266,11 @@ desktop that stutters is an anti-goal. Snow falls across the whole sky, so the c
 approach the full window every frame. Tight dirty regions, sent to X as a list of small
 rectangles rather than one bounding box, are therefore a requirement, not an optimisation.
 
+*Note, 2026-12-20: the measurement overrode this.* Through MIT-SHM, still tree, on AC (total = widget + extra Xorg
++ extra cinnamon): one bounding box 7.6 %, 14 bands 8.3 %, about 630 tiles 15 %. On this Xorg/Muffin setup the
+display cost follows the number of rectangles, not their area, so the widget sends one bounding box. The
+rectangle-list modes remain available through `XMAS_DAMAGE=tiles|bands:H:G`.
+
 | Situation | Target |
 |---|---|
 | Animating, tree still, 20 fps | ≤ 3 % of one core on average |
@@ -273,6 +278,9 @@ rectangles rather than one bounding box, are therefore a requirement, not an opt
 | Resident memory (RSS, desklet process) | ≤ 40 MB |
 | Login to first frame | ≤ 1 s |
 | Decorator open | No budget, but it must stay smooth while painting |
+
+*Note, 2026-12-20: the user accepted about 8 % of one core for the still tree at 20 fps* (measured 7.6 to 8 %
+on AC), above the 3 % target in the table. They compared 20 with 10 updates per second and chose 20.
 
 If the spin target is missed, the builder may cache composed views per yaw step (the spin loop is
 exactly periodic), but must report the memory cost against the RSS target.

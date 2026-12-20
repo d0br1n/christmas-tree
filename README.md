@@ -4,6 +4,105 @@ Prototype for a Christmas-card app: a tree drawn entirely from text glyphs, deco
 tinsel, lights and ornaments onto it, to be saved and shared as a GIF. Prototype is a web page;
 the final app's platform/language is still open (depends on what the MAP seminar requires).
 
+> **Superseded direction.** The Christmas-card app / MAP-seminar direction above is superseded by the desktop
+> widget described in [Desktop widget](#desktop-widget-desklet). The web prototype in `xl/` stays as the reference
+> the widget is checked against. GIF export and the card app are not part of the widget.
+
+## Desktop widget (`desklet/`)
+
+The same tree as an always-on desktop widget for Cinnamon: a borderless 800 x 833 window below all other windows,
+with the animation (snow, lights, shooting stars, ...) running at 20 updates per second. It is a Rust + GTK3
+program; the tree engine and the renderer are Rust ports of `xl/tree_xl.js`, checked against golden frames
+produced by the JS engine. Binary: `xmas-tree`. GApplication id: `io.github.xmastree.Desklet`. Design and
+decisions: `docs/superpowers/specs/2026-12-18-cinnamon-desklet-design.md`.
+
+### What it does
+- **Drag** on the tree to rotate it.
+- **Double-click** opens the **decorator**: a normal window with the tree on the left and a control panel on the
+  right, where you drag ornaments onto the tree, select, recolour and remove them, paint tinsel and light strings
+  while the tree turns, and change the settings (snow, lights, colour scheme, sky events, ...). While it is open
+  the desklet on the desktop is frozen.
+- **Right-click** menu: **Decorate…** (opens the decorator), **Spin slowly** (the tree turns by itself; the state
+  is saved and restored at login), **Move** (the next drag moves the window) and **Quit**.
+- Only one copy runs: starting `xmas-tree` again tells the running one to open the decorator, then exits.
+- Everything (settings, ornaments, strands, the window position, spin on/off) is saved to
+  `~/.config/xmas-tree/tree.json` (`$XDG_CONFIG_HOME/xmas-tree/tree.json` when that is set), about 1 s after each
+  change and on quit. A file that cannot be read is renamed to `tree.json.bad` and the default tree is used.
+
+### Build prerequisites
+- The Rust toolchain (via [rustup](https://rustup.rs)); the crates are `engine`, `render` and `app` in one
+  workspace under `desklet/`.
+- GTK3 development files: `sudo apt install libgtk-3-dev` (this also pulls in Cairo, Pango and glib).
+- `libX11.so` and `libXext.so` must exist as development symlinks, because the frame upload uses MIT-SHM through
+  raw FFI (`-lX11 -lXext`). `libgtk-3-dev` normally brings in `libx11-dev` and `libxext-dev`, which provide them;
+  if the link step says `cannot find -lX11` or `-lXext`, run `sudo apt install libx11-dev libxext-dev`.
+- Node is needed only for `tools/dump_golden.js` (regenerating the golden frames).
+
+### Build, install, uninstall
+```
+cd desklet
+./install.sh              # cargo build --release, then install
+./install.sh --uninstall  # remove the binary and the autostart entry
+```
+`install.sh` copies the binary to `~/.local/bin/xmas-tree` and writes `~/.config/autostart/xmas-tree.desktop`
+(`Type=Application`, `Name=Christmas tree`, `NoDisplay=true`, `X-GNOME-Autostart-enabled=true`), so the widget
+starts at the next login. The entry's `Exec=` is the full path `$HOME/.local/bin/xmas-tree`, because `~/.local/bin`
+is not always on `PATH` in the session when autostart runs. No root is needed. Run it again to update; `--skip-build`
+installs the binary that is already built. Start it right away with `~/.local/bin/xmas-tree &`.
+
+`--uninstall` removes the two files, stops a running copy that was started from the installed path, and **keeps the
+save file** `~/.config/xmas-tree/tree.json` (delete it by hand to start again from the default tree).
+A plain build without installing: `cd desklet && cargo build --release`, binary at `desklet/target/release/xmas-tree`.
+
+Tests: `cd desklet && cargo test --release` (the render crate's golden test must stay exact).
+
+### Performance decisions (user decisions, 2026-12-20)
+- **20 updates per second.** The user compared the widget side by side with 10 per second
+  (`tools/side-by-side.sh`) and chose 20. A still tree costs about 7.6 to 8 % of one core on AC (the widget plus the
+  extra load it puts on Xorg and cinnamon). That is above the spec's original 3 % target, and the user accepted it.
+- **No GPU acceleration.** It was considered and declined: an OpenGL context alone costs about 67 MB of resident
+  memory on this laptop.
+- **One bounding box per frame, through MIT-SHM.** On this Xorg/Muffin setup the display cost follows the number
+  of rectangles, not their area, so each frame goes to X as a single bounding-box rectangle (the other modes remain
+  available through `XMAS_DAMAGE`).
+
+### Measured resource use
+TODO (part 2 of task 19 fills this in; numbers are taken with `tools/measure.sh`):
+
+| Situation | Budget | Measured |
+|---|---|---|
+| Tree still, 20 updates/s, widget + extra Xorg + extra cinnamon (% of one core) | spec: 3 %, accepted: about 8 % | TODO |
+| Spin slowly on (same sum) | 10 % | TODO |
+| Resident memory (RSS, widget process) | 40 MB | TODO |
+| Process start to first draw (`XMAS_TREE_TRACE=1`) | login to first frame 1 s | TODO |
+| Login to first frame (log out and in) | 1 s | TODO |
+
+### Developer knobs and tools
+Environment variables, read by the binary:
+
+| Variable | Effect |
+|---|---|
+| `XMAS_SPIN=1\|0` | Force spin on or off, whatever the save file says. |
+| `XMAS_STATS=1` | Print the first-paint time and, once a second, the frame and paint counts to stderr (read by `tools/measure.sh`). |
+| `XMAS_TREE_TRACE=1` | Print one line when the first frame is drawn, with the milliseconds since the program started. |
+| `XMAS_FPS_DIV=N` | N from 1 to 8 (default 1): draw only every Nth frame, so `20 / N` updates per second; the animation speed stays the same. |
+| `XMAS_INSTANCE=name` | `[a-z0-9]{1,16}`: append `.dev_name` to the application id, so a second copy runs next to the first instead of forwarding to it. Give it its own `XDG_CONFIG_HOME`. |
+| `XMAS_NO_SHM=1` | Send frames through GTK's redraw instead of MIT-SHM. |
+| `XMAS_DAMAGE=tiles\|bounds\|bands:H:G` | Pick the damage rectangles sent each frame (default `bounds`, one bounding box). |
+
+Several of them change the save file on the next change, so point `XDG_CONFIG_HOME` at a scratch directory when
+trying them.
+
+Tools (`tools/`):
+- `side-by-side.sh [DIV]` runs two copies next to each other, one at 20 and one at `20 / DIV` updates per second
+  (default 10), each with its own scratch config, to compare smoothness by eye. Enter or Ctrl-C stops them.
+- `measure.sh MODE` measures CPU (the widget, plus the extra CPU in Xorg and cinnamon), memory and the time to
+  the first frame. Modes: `baseline`, `still`, `spin`, `ab` (alternating baseline and widget runs). It shows the
+  power state with every result, because "% of one core" swings with the clock; compare only like with like.
+- `compare/` is the look check: `compare/make.sh` renders the Rust side to PNG and `compare/index.html` shows it
+  next to the browser prototype (see the comments in those files).
+- `dump_golden.js` and `make_golden_scenarios.js` produce the golden frames the Rust renderer is tested against.
+
 
 ## Layout
 - `xl/`    160x100 animated, interactive tree
