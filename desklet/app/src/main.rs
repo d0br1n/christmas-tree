@@ -12,7 +12,8 @@
 //! animation runs at the same speed, only less smoothly. `XMAS_INSTANCE=name` (`[a-z0-9]{1,16}`; anything else
 //! warns and is ignored) appends `.dev_name` to the application id, so a second copy runs next to the first instead
 //! of forwarding to it (point it at its own `XDG_CONFIG_HOME`); `tools/side-by-side.sh` uses both to compare
-//! frame rates on screen.
+//! frame rates on screen. `XMAS_TREE_TRACE=1` prints one line when the first frame is drawn, with the milliseconds
+//! since `main` started.
 
 mod decorator;
 mod desklet;
@@ -231,6 +232,7 @@ fn build(gtk_app: &gtk::Application) -> Rc<App> {
 }
 
 fn main() -> glib::ExitCode {
+    desklet::mark_launch();
     let instance = std::env::var("XMAS_INSTANCE").ok();
     let (id, warning) = app_id(instance.as_deref());
     if let Some(w) = warning {

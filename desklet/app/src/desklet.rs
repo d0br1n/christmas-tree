@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::f64::consts::{PI, TAU};
 use std::rc::Rc;
 use std::sync::OnceLock;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use engine::{Engine, StatePatch};
 use gtk::gdk;
@@ -53,9 +53,33 @@ fn stats_frame() {
     STATS.with(|s| s.frames.set(s.frames.get() + 1));
 }
 
+/// When `main` started (set by `mark_launch`), for the `XMAS_TREE_TRACE=1` startup line.
+static LAUNCH: OnceLock<Instant> = OnceLock::new();
+
+/// Remember "now" as the launch time. Call first thing in `main`.
+pub fn mark_launch() {
+    LAUNCH.get_or_init(Instant::now);
+}
+
+/// Dev knob `XMAS_TREE_TRACE=1`: print one line to stderr when the first frame is on screen, with the milliseconds since
+/// `main` started (the budget is login to first frame <= 1 s; the process side of it is this).
+fn trace_first_paint() {
+    if std::env::var_os("XMAS_TREE_TRACE").is_some_and(|v| v == "1")
+        && let Some(t0) = LAUNCH.get()
+    {
+        eprintln!(
+            "xmas-tree: trace: first draw {:.1} ms after launch",
+            t0.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+}
+
 fn stats_paint() {
     STATS.with(|s| {
         s.paints.set(s.paints.get() + 1);
+        if s.paints.get() == 1 {
+            trace_first_paint();
+        }
         if s.on && s.paints.get() == 1 {
             eprintln!("xmas-tree: first paint at unix_ms={}", unix_ms_now());
         }
