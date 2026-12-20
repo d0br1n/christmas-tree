@@ -58,3 +58,44 @@ pub fn on_gtk_thread(f: impl FnOnce() + Send + 'static) -> bool {
     on_main_thread(f);
     true
 }
+
+/// Let glib's default main context run (timers, idle callbacks) for `d`.
+pub fn pump(d: std::time::Duration) {
+    let ctx = glib::MainContext::default();
+    let t0 = std::time::Instant::now();
+    while t0.elapsed() < d {
+        ctx.iteration(false);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// An undecorated engine and a saver that writes under a scratch directory. On drop whatever the saver still has is
+/// written (so its debounce timer finds nothing left to do) and the directory is removed.
+pub struct Fixture {
+    pub engine: std::rc::Rc<std::cell::RefCell<engine::Engine>>,
+    pub saver: std::rc::Rc<crate::persist::Saver>,
+    dir: std::path::PathBuf,
+}
+
+impl Fixture {
+    pub fn new(tag: &str) -> Fixture {
+        let dir = std::env::temp_dir().join(format!("xmas-tree-decorator-test-{}-{tag}", std::process::id()));
+        let engine = std::rc::Rc::new(std::cell::RefCell::new(engine::Engine::new(engine::EngineOptions {
+            seed: 2026,
+            ornaments: 0,
+        })));
+        let saver = crate::persist::Saver::new(
+            dir.join("tree.json"),
+            engine.clone(),
+            crate::persist::AppPrefs::default(),
+        );
+        Fixture { engine, saver, dir }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.saver.flush();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
