@@ -45,3 +45,38 @@ Note: the spike for `desktop` mode set only the type hint (as the brief says); t
 
 ## Open item for the user
 - (f) Cinnamon-restart survival was not run (it needs `cinnamon --replace`, which restarts the user's desktop). Task 15 should check it with the user's consent.
+
+## Addendum (2026-12-20, Task 16b): chosen mode is now `dock` + keep-below
+
+Bug found in the user's live test: with the `desktop` type the desklet shares Muffin's DESKTOP layer with `nemo-desktop`.
+Clicking the empty desktop activates nemo-desktop and Muffin raises it above the desklet (hides the tree, and right/double
+click go to Nemo). Reproduced: `wmctrl -i -a <nemo id>` turned `[.., nemo, xmas-tree, ..]` into `[.., xmas-tree, nemo, ..]`.
+
+Fix (candidate 1 of the brief): `set_type_hint(Dock)` + `set_keep_below(true)` + `stick()` + skip taskbar/pager.
+Muffin puts a keep-below dock in the BOTTOM layer, above the DESKTOP layer, so nemo-desktop can never cover it. Event-driven,
+no timers. No `_NET_WM_STRUT*` set (checked with xprop), `_NET_WORKAREA` unchanged (`0,0,1880,1080`) with the window running.
+The `desktop` type is therefore no longer used (the recipe above is superseded for the type hint only).
+
+State of a `dock` window (xprop): `_NET_WM_WINDOW_TYPE_DOCK`; `_NET_WM_STATE` = `SKIP_PAGER, SKIP_TASKBAR, BELOW, STICKY`;
+`_NET_WM_DESKTOP` = 4294967295 (all workspaces; the literal `-1` that `wmctrl` shows).
+
+Stacking checks (`_NET_CLIENT_LIST_STACKING`, bottom to top; ours `0x5200003`, nemo-desktop `0x2e00003`, Firefox `0x5000003`):
+
+| Step | `desktop` (old) | `dock` + keep-below (new) |
+|---|---|---|
+| start | `.. nemo, ours, firefox ..` | `.. nemo, ours, firefox ..` |
+| after `wmctrl -i -a <nemo>` | `.. ours, nemo, firefox ..` **(covered)** | `.. nemo, ours, firefox ..` |
+| `wmctrl -k on` | unchanged (still covered) | unchanged, ours above nemo |
+| `wmctrl -k off` | unchanged (still covered) | unchanged, ours above nemo |
+| nemo activated again | still covered | ours above nemo |
+| after Cinnamon restart (`RestartCinnamon false`, twice; Cinnamon re-execs in place, its CalendarServer was re-activated each time) | n/a | ours above nemo; again after nemo activation |
+
+| Check | `dock` + keep-below result |
+|---|---|
+| (a) below normal windows, above nemo-desktop, also after nemo activation, Show Desktop on/off, Cinnamon restart | PASS (order above) |
+| (b) survives Show Desktop | PASS (`WM_STATE` Normal, no `HIDDEN`, with `wmctrl -k on`) |
+| (c) SKIP_TASKBAR + SKIP_PAGER | PASS (state flags; docks are not in alt-tab) |
+| (d) all workspaces | PASS (`STICKY`, `_NET_WM_DESKTOP` = 0xffffffff) |
+| (e) press / drag / double / right | event mask unchanged (BUTTON_PRESS, BUTTON_RELEASE, BUTTON1_MOTION on the window); real-mouse check is the controller's with the user. Spike (Task 0) passed (e) for `dock`. |
+
+Not checked (no input injection allowed): clicking the window, the context menu popup and the decorator window with the `dock` type.

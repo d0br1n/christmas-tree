@@ -1,7 +1,8 @@
 //! The desklet window: a borderless 800 x 833 GTK3 window that shows the Rust renderer's picture.
 //!
-//! Window recipe from `docs/superpowers/specs/2026-12-18-window-spike-results.md` (type hint `Desktop`, so Muffin keeps
-//! it below everything, out of the taskbar and alt-tab, on every workspace, and it survives Show Desktop).
+//! Window recipe from `docs/superpowers/specs/2026-12-18-window-spike-results.md` and its Task 16b addendum (type hint
+//! `Dock` + keep-below, so Muffin keeps it below every normal window but above `nemo-desktop`, out of the taskbar and
+//! alt-tab, on every workspace, and it survives Show Desktop).
 
 use std::cell::{Cell, RefCell};
 use std::f64::consts::{PI, TAU};
@@ -22,6 +23,13 @@ pub const WIN_W: u32 = 800;
 pub const WIN_H: u32 = 833;
 /// Radius of the rounded window corners.
 const CORNER_RADIUS: i32 = 10;
+
+/// The window's type hint. `Dock` with `keep_below` puts the window in Muffin's bottom layer, above the `Desktop` layer
+/// that `nemo-desktop` (the desktop-icons window) lives in. With the `Desktop` type both windows share a layer and
+/// Muffin raises `nemo-desktop` above the desklet whenever the empty desktop is clicked, hiding the tree.
+/// No struts are set, so the dock reserves no screen space.
+const TYPE_HINT: gdk::WindowTypeHint = gdk::WindowTypeHint::Dock;
+
 /// The damage sent to the display each frame: one bounding box. Through MIT-SHM, still tree, AC (tools/measure.sh,
 /// 60 s, two interleaved runs each, total = app + Xorg + cinnamon extra): one box (~99.5 % of the window) 7.55 /
 /// 7.66 %, a box per 64 px band (14 rects, 95 %) 8.23 / 8.39 %, bands of 32 px merged across 64 px gaps (~60 rects,
@@ -214,7 +222,7 @@ enum Drag {
         /// The pointer went past the dead zone: the drag rotates the tree.
         moved: bool,
     },
-    /// Moves the window (*Move* was chosen). Muffin does not move a `Desktop` window on request
+    /// Moves the window (*Move* was chosen). Muffin does not move a desklet window on request
     /// (`begin_move_drag` is ignored), so the window follows the pointer by `move_`, in root coordinates.
     Move { root0: (f64, f64), win0: (i32, i32) },
 }
@@ -277,7 +285,7 @@ impl DeskletWindow {
         window.set_decorated(false);
         window.set_resizable(false);
         window.set_default_size(WIN_W as i32, WIN_H as i32);
-        window.set_type_hint(gdk::WindowTypeHint::Desktop);
+        window.set_type_hint(TYPE_HINT);
         window.set_skip_taskbar_hint(true);
         window.set_skip_pager_hint(true);
         window.stick();
@@ -752,6 +760,12 @@ pub fn paint_pixels(renderer: &Renderer, cr: &cairo::Context) {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn window_type_is_dock_not_desktop() {
+        // `Desktop` shares Muffin's layer with nemo-desktop, which then covers the tree after a click on the desktop.
+        assert_eq!(TYPE_HINT, gdk::WindowTypeHint::Dock);
+    }
 
     #[test]
     fn frame_index_is_wall_clock() {
