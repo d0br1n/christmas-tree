@@ -1,0 +1,170 @@
+/* The decorator window: a night-blue panel, rounded chips and buttons (8 px), display headings.
+   Loaded for that window only (see `decorator::install_style`). Colours follow xl/page.html. */
+
+window.xmas-deco {
+  background-color: #0b0f1c;
+  color: #e9edf7;
+}
+
+window.xmas-deco .stage {
+  background-color: #0d1428;
+  border: 1px solid #1d2745;
+  border-radius: 14px;
+  padding: 8px;
+}
+
+window.xmas-deco scrolledwindow.panel {
+  background-color: #0b0f1c;
+  border: none;
+}
+
+window.xmas-deco .panel-body {
+  background-color: #0b0f1c;
+  padding: 4px 12px 12px 8px;
+}
+
+window.xmas-deco .section {
+  border-top: 1px solid #1d2745;
+  padding-top: 12px;
+  margin-top: 4px;
+}
+
+window.xmas-deco .heading {
+  font-family: "Bricolage Grotesque", "DejaVu Sans", sans-serif;
+  font-weight: 700;
+  font-size: 15px;
+  color: #e9edf7;
+  letter-spacing: 0.2px;
+  margin-bottom: 2px;
+}
+
+window.xmas-deco .title {
+  font-family: "Bricolage Grotesque", "DejaVu Sans", sans-serif;
+  font-weight: 700;
+  font-size: 17px;
+  color: #e9edf7;
+}
+
+window.xmas-deco .title-accent {
+  color: #f3c94f;
+}
+
+window.xmas-deco .muted {
+  color: #8c96b4;
+}
+
+window.xmas-deco .value {
+  color: #e9edf7;
+  font-feature-settings: "tnum";
+}
+
+window.xmas-deco .small {
+  color: #8c96b4;
+  font-size: 11px;
+}
+
+window.xmas-deco button,
+window.xmas-deco combobox button.combo {
+  background-image: none;
+  background-color: #1a2140;
+  color: #e9edf7;
+  border: 1px solid #1d2745;
+  border-radius: 8px;
+  padding: 5px 6px;
+  box-shadow: none;
+  text-shadow: none;
+}
+
+window.xmas-deco button:hover,
+window.xmas-deco combobox button.combo:hover {
+  background-color: #1a2140;
+  border-color: #f3c94f;
+  color: #f3c94f;
+}
+
+window.xmas-deco button:checked {
+  background-color: rgba(243, 201, 79, 0.14);
+  border-color: #f3c94f;
+  color: #f3c94f;
+}
+
+window.xmas-deco button:active {
+  background-color: #232c52;
+}
+
+window.xmas-deco button:focus {
+  border-color: #f3c94f;
+}
+
+window.xmas-deco button.chip {
+  padding: 4px 2px;
+  font-size: 10px;
+  color: #8c96b4;
+}
+
+window.xmas-deco button.chip:hover {
+  color: #e9edf7;
+}
+
+window.xmas-deco button.colorbtn {
+  padding: 2px;
+  min-width: 46px;
+}
+
+window.xmas-deco scale trough {
+  background-color: #1a2140;
+  border: none;
+  border-radius: 3px;
+  min-height: 6px;
+}
+
+window.xmas-deco scale highlight {
+  background-color: #f3c94f;
+  border: none;
+  border-radius: 3px;
+}
+
+window.xmas-deco scale slider {
+  background-image: none;
+  background-color: #e9edf7;
+  border: 1px solid #0b0f1c;
+  border-radius: 8px;
+  min-width: 14px;
+  min-height: 14px;
+  box-shadow: none;
+}
+
+window.xmas-deco scale slider:hover,
+window.xmas-deco scale slider:active {
+  background-color: #f3c94f;
+}
+
+window.xmas-deco scrollbar {
+  background-color: transparent;
+  border: none;
+}
+
+window.xmas-deco scrollbar slider {
+  background-color: #1d2745;
+  border-radius: 4px;
+  min-width: 6px;
+  min-height: 24px;
+  border: none;
+}
+
+window.xmas-deco scrollbar slider:hover {
+  background-color: #2c3866;
+}
+
+window.xmas-deco menu,
+window.xmas-deco .popup {
+  background-color: #111a33;
+  color: #e9edf7;
+  border: 1px solid #1d2745;
+  border-radius: 8px;
+}
+
+window.xmas-deco menuitem:hover {
+  background-color: #1a2140;
+  color: #f3c94f;
+}

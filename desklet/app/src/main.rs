@@ -9,17 +9,21 @@
 //! `XMAS_DAMAGE=tiles|bounds|bands:H:G` picks the damage rectangles sent each frame (see `render::DamageMode`), for
 //! A/B measurements.
 
+mod decorator;
 mod desklet;
+#[cfg(test)]
+mod gtk_test;
 mod persist;
 mod xshm;
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
-use engine::StatePatch;
+use engine::{Engine, StatePatch};
 use gtk::prelude::*;
 use render::Renderer;
 
+use decorator::DecoratorWindow;
 use desklet::{DeskletWindow, Hooks, WIN_H, WIN_W};
 use persist::Saver;
 
@@ -28,22 +32,27 @@ const APP_ID: &str = "io.github.xmastree.Desklet";
 const SIGINT: i32 = 2;
 const SIGTERM: i32 = 15;
 
-/// The decorator window: a stub until Task 18.
-struct DecoratorWindow;
-
-impl DecoratorWindow {
-    fn present(&self) {
-        eprintln!("xmas-tree: decorator requested (not implemented yet)");
-    }
-}
-
 /// What the whole app shares.
-#[allow(dead_code)] // the desklet and the saver are read through their own clones; later tasks use them directly
 struct App {
     gtk_app: gtk::Application,
+    #[allow(dead_code)] // kept alive here; the decorator and the menu reach it through their own clones
     desklet: DeskletWindow,
     saver: Rc<Saver>,
-    decorator: RefCell<Option<DecoratorWindow>>,
+    /// The decorator window while it is open (emptied when it closes).
+    decorator: DecoratorSlot,
+    /// What a decorator needs.
+    decorator_ctx: DecoratorCtx,
+}
+
+type DecoratorSlot = Rc<RefCell<Option<DecoratorWindow>>>;
+
+/// What opening a decorator needs from the app.
+#[derive(Clone)]
+struct DecoratorCtx {
+    engine: Rc<RefCell<Engine>>,
+    saver: Rc<Saver>,
+    /// Freeze / unfreeze the desklet's animation.
+    set_frozen: Rc<dyn Fn(bool)>,
 }
 
 /// Fill `slot` with `make()` if it is empty, then `raise` the window in it: however often this is asked for (rapid
@@ -58,10 +67,52 @@ fn open_or_raise<T>(slot: &RefCell<Option<T>>, make: impl FnOnce() -> T, raise: 
     }
 }
 
+/// Open the decorator in `slot`, or `raise` the one that is open. While it is open the desklet holds its last frame
+/// (frames are not rendered twice). When it is closed the slot is emptied (a later double click opens a new one), the
+/// desklet animates again and shows the changes, they are saved, and the point cloud the edits rebuilt (about 12 MB;
+/// the memory budget is measured with the decorator closed) is dropped, unless the tree turns and needs it.
+fn open_decorator_in(slot: &DecoratorSlot, ctx: &DecoratorCtx, raise: impl FnOnce(&DecoratorWindow)) {
+    let make = || {
+        (ctx.set_frozen)(true);
+        let window = DecoratorWindow::new(ctx.engine.clone(), ctx.saver.clone());
+        let (slot, ctx) = (Rc::downgrade(slot), ctx.clone());
+        window.connect_closed(move || {
+            if let Some(slot) = slot.upgrade() {
+                let closed = slot.borrow_mut().take();
+                drop(closed);
+            }
+            (ctx.set_frozen)(false);
+            ctx.saver.touch();
+            ctx.saver.flush();
+            if !ctx.engine.borrow().state().spin {
+                ctx.engine.borrow_mut().trim_memory();
+            }
+            release_freed_memory();
+        });
+        window
+    };
+    open_or_raise(slot, make, raise);
+}
+
+/// Give the heap pages the decorator's buffers and widgets freed back to the system: glibc keeps them otherwise, and the
+/// desklet's memory budget is measured with the decorator closed.
+fn release_freed_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: glibc's `malloc_trim` takes no pointers; it only returns free heap memory to the kernel.
+        unsafe {
+            malloc_trim(0);
+        }
+    }
+}
+
 impl App {
+    /// Open the decorator, or bring the open one forward.
     fn open_decorator(&self) {
-        // Stub: the real window comes in Tasks 17-18.
-        open_or_raise(&self.decorator, || DecoratorWindow, DecoratorWindow::present);
+        open_decorator_in(&self.decorator, &self.decorator_ctx, DecoratorWindow::present);
     }
 
     /// Save what has not been written yet and leave.
@@ -110,11 +161,20 @@ fn build(gtk_app: &gtk::Application) -> Rc<App> {
     if !engine.borrow().state().spin {
         engine.borrow_mut().trim_memory();
     }
+    let decorator_ctx = DecoratorCtx {
+        engine,
+        saver: saver.clone(),
+        set_frozen: {
+            let desklet = desklet.clone();
+            Rc::new(move |frozen| desklet.set_frozen(frozen))
+        },
+    };
     let app = Rc::new(App {
         gtk_app: gtk_app.clone(),
         desklet,
         saver,
-        decorator: RefCell::new(None),
+        decorator: Rc::new(RefCell::new(None)),
+        decorator_ctx,
     });
     *cell.borrow_mut() = Rc::downgrade(&app);
     app
@@ -159,6 +219,7 @@ fn main() -> glib::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
     /// Review Focus 5: rapid double-clicks, or one while the decorator is open: one window, raised.
     #[test]
@@ -181,4 +242,61 @@ mod tests {
     }
 
     struct FakeWindow;
+
+    /// Review Focus 5 and the Task 16 review: the decorator slot is emptied when the window is closed, so a later
+    /// double click opens a new one; the desklet is frozen exactly while a decorator is open; closing saves.
+    #[test]
+    fn closing_the_decorator_empties_the_slot_and_unfreezes() {
+        use persist::AppPrefs;
+        gtk_test::on_gtk_thread(|| {
+            let dir = std::env::temp_dir().join(format!("xmas-tree-main-test-{}", std::process::id()));
+            let engine = Rc::new(RefCell::new(Engine::new(engine::EngineOptions {
+                seed: 2026,
+                ornaments: 0,
+            })));
+            let saver = Saver::new(dir.join("tree.json"), engine.clone(), AppPrefs::default());
+            let frozen_log: Rc<RefCell<Vec<bool>>> = Rc::default();
+            let ctx = DecoratorCtx {
+                engine: engine.clone(),
+                saver: saver.clone(),
+                set_frozen: {
+                    let log = frozen_log.clone();
+                    Rc::new(move |f| log.borrow_mut().push(f))
+                },
+            };
+            let slot: DecoratorSlot = Rc::new(RefCell::new(None));
+            let raised = Cell::new(0);
+            let open = || open_decorator_in(&slot, &ctx, |_| raised.set(raised.get() + 1));
+
+            open();
+            open();
+            open();
+            assert!(slot.borrow().is_some());
+            assert_eq!(raised.get(), 3, "every request raises the one window");
+            assert_eq!(*frozen_log.borrow(), [true], "frozen once, when it was made");
+
+            // an edit in the decorator, then close it
+            engine.borrow_mut().set(StatePatch {
+                snow: Some(0.25),
+                ..StatePatch::default()
+            });
+            saver.touch();
+            let window = slot.borrow().clone().expect("open");
+            window.close();
+            assert!(slot.borrow().is_none(), "the slot is emptied when the window is closed");
+            assert_eq!(*frozen_log.borrow(), [true, false], "the desklet animates again");
+            assert!(!saver.is_dirty(), "closing saved the changes");
+            assert!(dir.join("tree.json").exists());
+
+            // a later double click opens a new window
+            open();
+            assert!(slot.borrow().is_some());
+            assert_eq!(*frozen_log.borrow(), [true, false, true]);
+            let window = slot.borrow().clone().expect("open");
+            window.close();
+            assert!(slot.borrow().is_none());
+            assert_eq!(*frozen_log.borrow(), [true, false, true, false]);
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
 }

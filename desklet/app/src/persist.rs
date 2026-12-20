@@ -201,6 +201,12 @@ impl Saver {
         }
     }
 
+    /// A change is not on disk yet.
+    #[cfg(test)]
+    pub fn is_dirty(&self) -> bool {
+        self.dirty.get()
+    }
+
     pub fn position(&self) -> Option<(i32, i32)> {
         self.prefs.get().position()
     }
@@ -414,49 +420,53 @@ mod tests {
 
     #[test]
     fn saver_writes_once_per_burst_and_on_flush() {
-        let dir = TempDir::new("saver");
-        let path = dir.0.join("tree.json");
-        let engine = Rc::new(RefCell::new(default_engine()));
-        let saver = Saver::new(path.clone(), engine.clone(), AppPrefs::default());
+        // the debounce timer is on glib's default main context, which one thread owns for the whole test run (the
+        // GTK thread of `gtk_test`)
+        crate::gtk_test::on_main_thread(|| {
+            let dir = TempDir::new("saver");
+            let path = dir.0.join("tree.json");
+            let engine = Rc::new(RefCell::new(default_engine()));
+            let saver = Saver::new(path.clone(), engine.clone(), AppPrefs::default());
 
-        saver.flush();
-        assert!(!path.exists(), "nothing changed, nothing written");
+            saver.flush();
+            assert!(!path.exists(), "nothing changed, nothing written");
 
-        engine.borrow_mut().set(engine::StatePatch {
-            spin: Some(true),
-            ..Default::default()
+            engine.borrow_mut().set(engine::StatePatch {
+                spin: Some(true),
+                ..Default::default()
+            });
+            saver.touch();
+            saver.touch();
+            saver.set_position(10, 20);
+            assert!(!path.exists(), "debounced");
+            let ctx = glib::MainContext::default();
+            let t0 = std::time::Instant::now();
+            while !path.exists() && t0.elapsed() < Duration::from_secs(3) {
+                ctx.iteration(false);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let waited = t0.elapsed();
+            assert!(path.exists(), "written by the timer");
+            assert!(waited >= DEBOUNCE / 2, "debounced, not at once: {waited:?}");
+            assert!(
+                waited < Duration::from_secs(2),
+                "written about 0.9 s after the change: {waited:?}"
+            );
+            let (loaded, prefs, _) = load_from(&path);
+            assert!(loaded.state().spin);
+            assert_eq!(prefs.position(), Some((10, 20)));
+
+            // a later change is written by flush, without waiting for the timer
+            engine.borrow_mut().set(engine::StatePatch {
+                spin: Some(false),
+                ..Default::default()
+            });
+            saver.touch();
+            saver.flush();
+            assert!(!load_from(&path).0.state().spin);
+            // the same position again is no change
+            saver.set_position(10, 20);
+            assert!(!saver.dirty.get());
         });
-        saver.touch();
-        saver.touch();
-        saver.set_position(10, 20);
-        assert!(!path.exists(), "debounced");
-        let ctx = glib::MainContext::default();
-        let t0 = std::time::Instant::now();
-        while !path.exists() && t0.elapsed() < Duration::from_secs(3) {
-            ctx.iteration(false);
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let waited = t0.elapsed();
-        assert!(path.exists(), "written by the timer");
-        assert!(waited >= DEBOUNCE / 2, "debounced, not at once: {waited:?}");
-        assert!(
-            waited < Duration::from_secs(2),
-            "written about 0.9 s after the change: {waited:?}"
-        );
-        let (loaded, prefs, _) = load_from(&path);
-        assert!(loaded.state().spin);
-        assert_eq!(prefs.position(), Some((10, 20)));
-
-        // a later change is written by flush, without waiting for the timer
-        engine.borrow_mut().set(engine::StatePatch {
-            spin: Some(false),
-            ..Default::default()
-        });
-        saver.touch();
-        saver.flush();
-        assert!(!load_from(&path).0.state().spin);
-        // the same position again is no change
-        saver.set_position(10, 20);
-        assert!(!saver.dirty.get());
     }
 }

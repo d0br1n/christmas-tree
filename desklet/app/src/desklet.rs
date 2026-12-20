@@ -83,7 +83,7 @@ pub fn frame_index_at(unix_ms: u64) -> i64 {
     (unix_ms / FRAME_MS) as i64
 }
 
-fn unix_ms_now() -> u64 {
+pub fn unix_ms_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
@@ -482,7 +482,6 @@ impl DeskletWindow {
 
     /// While frozen the animation stops (the last picture stays on screen) and the frame timer is not armed, so the
     /// widget does not wake up at all.
-    #[allow(dead_code)] // used by the decorator (Task 17)
     pub fn set_frozen(&self, frozen: bool) {
         self.frozen.set(frozen);
         if !frozen && !self.armed.get() {
@@ -589,7 +588,7 @@ fn detach_shm(shm: &RefCell<Option<Shm>>, renderer: &RefCell<Renderer>) {
 /// Paint the renderer's picture (premultiplied ARGB32, stride = width: Cairo's native `ARGB32` layout) onto `cr`
 /// without copying it. Cairo only touches the clip GTK set up for the exposed region. Every pixel is opaque, so the
 /// surface is declared `RGB24` (same layout, alpha byte ignored): the opaque window then takes no alpha path.
-fn paint_pixels(renderer: &Renderer, cr: &cairo::Context) {
+pub fn paint_pixels(renderer: &Renderer, cr: &cairo::Context) {
     let (w, h) = (renderer.width() as i32, renderer.height() as i32);
     let pixels = renderer.pixels();
     assert_eq!(pixels.len(), (w * h) as usize);
