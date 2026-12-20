@@ -139,12 +139,25 @@ impl Rect {
     }
 }
 
-/// What a [`Renderer::draw`] may have changed: non-overlapping rectangles (merged row-runs of 4 × 4 px tiles), or one
-/// rectangle for the whole window when more than 60 % of it changed, or (see [`Renderer::set_bounds_only`]) their
-/// bounding box.
+/// What a [`Renderer::draw`] may have changed: non-overlapping rectangles covering the damaged 4 × 4 px tiles, shaped
+/// by the [`DamageMode`] (one rectangle for the whole window when more than 60 % of it changed).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Damage {
     pub rects: Vec<Rect>,
+}
+
+/// How [`Renderer::draw`] reports its damage tiles (see [`Renderer::set_damage_mode`]). The pixels drawn are the same
+/// in every mode: the rectangles only cover more or fewer unchanged pixels around the damaged tiles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DamageMode {
+    /// Row-runs of tiles, merged with the identical run of the row above: exact, hundreds of rectangles.
+    #[default]
+    Tiles,
+    /// One rectangle, the bounding box of every damaged tile.
+    Bounds,
+    /// The window cut into horizontal bands `height` px tall; in each band the columns holding damage form runs,
+    /// joined across gaps of at most `gap` px (`i32::MAX`: one box per band), each reported as its bounding box.
+    Bands { height: i32, gap: i32 },
 }
 
 /// Bold flag in `Frame::fg`.
@@ -723,8 +736,8 @@ pub struct Renderer {
     open: Vec<(i32, i32, i32)>,
     next_open: Vec<(i32, i32, i32)>,
     damage: Damage,
-    /// Report the damage as its bounding box only (see [`Renderer::set_bounds_only`]).
-    bounds_only: bool,
+    /// The shape of the damage rectangles.
+    damage_mode: DamageMode,
 }
 
 impl Renderer {
@@ -765,7 +778,7 @@ impl Renderer {
             open: Vec::new(),
             next_open: Vec::new(),
             damage: Damage::default(),
-            bounds_only: false,
+            damage_mode: DamageMode::Tiles,
             g,
         }
     }
@@ -803,11 +816,10 @@ impl Renderer {
         }
     }
 
-    /// Report the damage of every later [`Renderer::draw`] as one rectangle, the bounding box of the tiles that may
-    /// have changed (nothing when none did), instead of merging the tiles into rectangles: for a caller that repaints
-    /// one rectangle anyway. The pixels drawn do not change.
-    pub fn set_bounds_only(&mut self, on: bool) {
-        self.bounds_only = on;
+    /// Shape the damage of every later [`Renderer::draw`] (see [`DamageMode`]): fewer, larger rectangles for a
+    /// display path where every rectangle has a fixed cost. The pixels drawn do not change.
+    pub fn set_damage_mode(&mut self, mode: DamageMode) {
+        self.damage_mode = mode;
     }
 
     /// How many glyph masks the atlas has built so far (diagnostics: sprite sizes are quantised, so this stays small).
@@ -995,12 +1007,8 @@ impl Renderer {
             self.tiles.fill(1);
         }
         self.damage.rects.clear();
-        if self.bounds_only {
-            if let Some(b) = tile_bounds(&self.tiles, self.tw, g) {
-                self.damage.rects.push(b);
-            }
-        } else {
-            extract_rects(
+        match self.damage_mode {
+            DamageMode::Tiles => extract_rects(
                 &self.tiles,
                 self.tw,
                 self.th,
@@ -1008,7 +1016,15 @@ impl Renderer {
                 &mut self.open,
                 &mut self.next_open,
                 &mut self.damage.rects,
-            );
+            ),
+            DamageMode::Bounds => {
+                if let Some(b) = tile_bounds(&self.tiles, self.tw, g) {
+                    self.damage.rects.push(b);
+                }
+            }
+            DamageMode::Bands { height, gap } => {
+                band_rects(&self.tiles, self.tw, self.th, g, height, gap, &mut self.damage.rects)
+            }
         }
 
         // ---- redraw the damaged tiles, band by band (the three full-size layers stay cache-warm that way): restore
@@ -1125,6 +1141,50 @@ fn tile_bounds(tiles: &[u8], tw: i32, g: &Geo) -> Option<Rect> {
     }
     let b = b.intersect(g.window());
     (!b.is_empty()).then_some(b)
+}
+
+/// [`DamageMode::Bands`]: per band of tile rows, the runs of columns holding a damaged tile (joined across short
+/// gaps), each as the bounding box of its tiles, inside the window. Runs of one band never overlap, nor do bands.
+fn band_rects(tiles: &[u8], tw: i32, th: i32, g: &Geo, height: i32, gap: i32, out: &mut Vec<Rect>) {
+    let band = (height / TILE).max(1);
+    let gap = if gap == i32::MAX { tw } else { gap.max(0) / TILE };
+    let tw_u = tw as usize;
+    let mut emit = |x0: i32, x1: i32, y0: i32, y1: i32| {
+        let r = Rect::from_edges(x0 * TILE, y0 * TILE, (x1 + 1) * TILE, (y1 + 1) * TILE).intersect(g.window());
+        if !r.is_empty() {
+            out.push(r);
+        }
+    };
+    let mut b0 = 0;
+    while b0 < th {
+        let b1 = (b0 + band).min(th);
+        // the open run: (first column, last column, first row, last row)
+        let mut run: Option<(i32, i32, i32, i32)> = None;
+        for tx in 0..tw {
+            let (mut lo, mut hi) = (i32::MAX, -1);
+            for ty in b0..b1 {
+                if tiles[ty as usize * tw_u + tx as usize] != 0 {
+                    lo = lo.min(ty);
+                    hi = ty;
+                }
+            }
+            if hi < 0 {
+                continue;
+            }
+            run = match run {
+                Some((x0, x1, y0, y1)) if tx - x1 - 1 <= gap => Some((x0, tx, y0.min(lo), y1.max(hi))),
+                Some((x0, x1, y0, y1)) => {
+                    emit(x0, x1, y0, y1);
+                    Some((tx, tx, lo, hi))
+                }
+                None => Some((tx, tx, lo, hi)),
+            };
+        }
+        if let Some((x0, x1, y0, y1)) = run {
+            emit(x0, x1, y0, y1);
+        }
+        b0 = b1;
+    }
 }
 
 fn mark_tiles(tiles: &mut [u8], tw: i32, g: &Geo, r: Rect) {

@@ -1,4 +1,4 @@
-//! `cargo run -p render --release --example frame_cost -- [--spin] [--paced] [--bounds] [--trim] [--frames N] [--start FI]`
+//! `cargo run -p render --release --example frame_cost -- [--spin] [--paced] [--bounds | --bands H:G] [--trim] [--frames N] [--start FI]`
 //!
 //! CPU cost of the desklet's frames, without GTK: the default engine (as the app builds it) drawn by the renderer
 //! for `N` consecutive frames (default 600 = 30 s of animation) after a warm-up. Prints the mean thread CPU time
@@ -6,11 +6,11 @@
 //! alone (on a second engine) and of the whole `Renderer::draw` (which calls the engine), the mean damage, and a hash
 //! of every drawn picture (a renderer optimisation that keeps the look bit-exact keeps the hash). `--paced` sleeps
 //! between frames as the widget does (50 ms per frame), so the clock and the caches behave as in the app. `--bounds`
-//! asks for the damage as a bounding box (as the widget does); `--trim` calls `Engine::trim_memory` after the first
+//! asks for the damage as a bounding box, `--bands H:G` as merged boxes per band (see `DamageMode`); `--trim` calls `Engine::trim_memory` after the first
 //! draw (as the widget does when the tree does not turn) and reports what it saves and what a rebuild costs.
 
 use engine::{Engine, EngineOptions, StatePatch};
-use render::Renderer;
+use render::{DamageMode, Renderer};
 
 /// CPU time this thread has run, in ns.
 fn cpu_ns() -> u64 {
@@ -43,6 +43,21 @@ fn engine(spin: bool) -> Engine {
     eng
 }
 
+/// `--bounds`: one bounding box; `--bands H:G`: [`DamageMode::Bands`] (`G` = `max` for one box per band); else tiles.
+fn damage_mode(args: &[String]) -> DamageMode {
+    if args.iter().any(|a| a == "--bounds") {
+        return DamageMode::Bounds;
+    }
+    let Some(spec) = args.iter().position(|a| a == "--bands").and_then(|i| args.get(i + 1)) else {
+        return DamageMode::Tiles;
+    };
+    let (h, g) = spec.split_once(':').expect("--bands H:G");
+    DamageMode::Bands {
+        height: h.parse().expect("band height"),
+        gap: if g == "max" { i32::MAX } else { g.parse().expect("gap") },
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let spin = args.iter().any(|a| a == "--spin");
@@ -64,7 +79,7 @@ fn main() {
     let t_new = cpu_ns() - t0;
     let m2 = rss_mb();
     let mut r = Renderer::new(800, 833);
-    r.set_bounds_only(args.iter().any(|a| a == "--bounds"));
+    r.set_damage_mode(damage_mode(&args));
     let t0 = cpu_ns();
     r.draw(&mut eng, start, None, &[]);
     let t_first = cpu_ns() - t0;

@@ -2,7 +2,7 @@
 //! every pixel that changed.
 
 use engine::{Engine, EngineOptions, OrnamentSpec, Sprite, StatePatch, Ui};
-use render::{Damage, Rect, Renderer};
+use render::{Damage, DamageMode, Rect, Renderer};
 
 const W: u32 = 800;
 const H: u32 = 833;
@@ -166,12 +166,12 @@ fn damage_covers_every_changed_pixel() {
     assert_eq!(changed_frames, 59);
 }
 
-/// `set_bounds_only` reports the bounding box of the tile damage, and draws the same pixels.
+/// `DamageMode::Bounds` reports the bounding box of the tile damage, and draws the same pixels.
 #[test]
 fn bounds_only_damage_is_the_bounding_box() {
     let (mut e1, mut e2) = (new_engine(), new_engine());
     let (mut tiles, mut bounds) = (renderer(), renderer());
-    bounds.set_bounds_only(true);
+    bounds.set_damage_mode(DamageMode::Bounds);
     for fi in 0..30 {
         let d1 = tiles.draw(&mut e1, fi, None, &[]);
         let d2 = bounds.draw(&mut e2, fi, None, &[]);
@@ -483,4 +483,93 @@ fn lent_output_draws_the_same() {
     own.draw(&mut e1, 20, None, &[]);
     lent.draw(&mut e2, 20, None, &[]);
     assert!(own.pixels() == lent.pixels(), "after reclaim");
+}
+
+/// `DamageMode::Bands` reports non-overlapping rectangles inside the window that cover every damaged tile (the
+/// `Tiles` damage) and so every changed pixel, and draws the same pixels; still, then turning.
+#[test]
+fn band_damage_covers_the_tiles() {
+    let modes = [
+        DamageMode::Bands {
+            height: 64,
+            gap: i32::MAX,
+        },
+        DamageMode::Bands { height: 16, gap: 32 },
+        DamageMode::Bands { height: 4, gap: 0 },
+    ];
+    for mode in modes {
+        let (mut e1, mut e2) = (new_engine(), new_engine());
+        let (mut tiles, mut bands) = (renderer(), renderer());
+        bands.set_damage_mode(mode);
+        for fi in 0..40 {
+            if fi == 20 {
+                for e in [&mut e1, &mut e2] {
+                    e.set(StatePatch {
+                        spin: Some(true),
+                        ..StatePatch::default()
+                    });
+                }
+            }
+            let before = bands.pixels().to_vec();
+            let d1 = tiles.draw(&mut e1, fi, None, &[]);
+            let d2 = bands.draw(&mut e2, fi, None, &[]);
+            assert!(tiles.pixels() == bands.pixels(), "{mode:?} frame {fi}: pixels differ");
+            let mut cover = vec![false; (W * H) as usize];
+            for r in &d2.rects {
+                assert!(r.w > 0 && r.h > 0 && r.x >= 0 && r.y >= 0 && r.x + r.w <= W as i32 && r.y + r.h <= H as i32);
+                for y in r.y..r.y + r.h {
+                    let row = y as usize * W as usize;
+                    cover[row + r.x as usize..row + (r.x + r.w) as usize].fill(true);
+                }
+            }
+            let covered = cover.iter().filter(|&&c| c).count() as i64;
+            assert_eq!(covered, area(&d2), "{mode:?} frame {fi}: rectangles overlap");
+            for r in &d1.rects {
+                for y in r.y..r.y + r.h {
+                    for x in r.x..r.x + r.w {
+                        assert!(
+                            cover[y as usize * W as usize + x as usize],
+                            "{mode:?} frame {fi}: tile not covered"
+                        );
+                    }
+                }
+            }
+            for (x, y) in diff(&before, bands.pixels()) {
+                assert!(
+                    cover[y * W as usize + x],
+                    "{mode:?} frame {fi}: changed pixel not covered"
+                );
+            }
+        }
+    }
+}
+
+/// A whole turn of the spinning tree, frame after frame: every frame equals a fresh paint, and its damage covers
+/// every pixel that changed.
+#[test]
+fn spinning_frames_equal_fresh_paint() {
+    let mut eng = new_engine();
+    eng.set(StatePatch {
+        spin: Some(true),
+        ..StatePatch::default()
+    });
+    let mut inc = renderer();
+    inc.draw(&mut eng, 0, None, &[]);
+    for fi in 1..=240 {
+        let before = inc.pixels().to_vec();
+        let d = inc.draw(&mut eng, fi, None, &[]);
+        let outside = diff(&before, inc.pixels())
+            .into_iter()
+            .filter(|&(x, y)| !inside(&d, x, y))
+            .count();
+        assert_eq!(outside, 0, "frame {fi}: changed pixels outside the damage");
+        let mut fresh = renderer();
+        fresh.draw(&mut eng, fi, None, &[]);
+        let bad = diff(inc.pixels(), fresh.pixels());
+        assert!(
+            bad.is_empty(),
+            "frame {fi}: {} pixels differ from a fresh paint",
+            bad.len()
+        );
+    }
 }
