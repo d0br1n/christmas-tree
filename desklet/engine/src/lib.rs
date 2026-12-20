@@ -119,6 +119,8 @@ impl Core {
             self.cloud_ns = self.cloud.ns;
             self.cloud = Cloud::default();
             self.cloud_trimmed = true;
+            // the tree's shadow map is rebuilt by every compose and read only there (1.6 MB)
+            self.sm.data = Vec::new();
         }
     }
 
@@ -308,7 +310,7 @@ impl Engine {
         }
     }
 
-    /// Drop the tree's point cloud (about 10 MB) until the view next has to be composed (a new yaw, spin, a setting)
+    /// Drop the tree's point cloud and shadow map (about 12 MB) until the view next has to be composed (a new yaw, spin, a setting)
     /// or an ornament or strand is placed: then it is rebuilt from the seed, identically, which takes a while (about
     /// a tenth of a second). For a widget whose view stays put: animating frames do not need the cloud. The current
     /// view is composed first, so the next frames do not rebuild it.

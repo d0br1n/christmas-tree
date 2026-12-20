@@ -84,7 +84,9 @@ impl ShadowMap {
 
     /// `splatTreeShadow(yaw)`: rebuild the map from the cloud rotated by `yaw`.
     pub fn splat_tree_shadow(&mut self, cloud: &Cloud, yaw: f64) {
-        self.data.fill(-1e9);
+        // `fill(-1e9)`, also after `Core::trim_memory` emptied the map
+        self.data.clear();
+        self.data.resize(SMW * SMH, -1e9);
         let (e1, e2) = *EB;
         let l = *LKEY;
         let (c, s) = (cos(yaw), sin(yaw));
