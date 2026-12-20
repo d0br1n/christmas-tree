@@ -57,6 +57,11 @@ fn build(gtk_app: &gtk::Application) -> Rc<App> {
         })
     };
     let desklet = DeskletWindow::new(gtk_app, engine.clone(), renderer.clone(), on_double_click);
+    // The first frame is drawn. While the tree does not turn, the view stays put until a setting changes: drop the
+    // engine's point cloud (about 10 MB) until then (it is rebuilt, identically, when needed).
+    if !engine.borrow().state().spin {
+        engine.borrow_mut().trim_memory();
+    }
     let app = Rc::new(App {
         engine,
         renderer,

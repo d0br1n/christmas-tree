@@ -1184,6 +1184,7 @@ impl Core {
     /// `findAnchor(type, r, col, row)`: the cloud sample (foliage, near the screen cell, nearer ones preferred)
     /// an ornament dropped with its centre at `(col, row)` would hang from. Composes first when needed.
     fn find_anchor(&mut self, kind: OrnType, r: f64, col: f64, row: f64) -> Option<usize> {
+        self.ensure_cloud();
         if self.composed_yaw.is_nan() {
             self.ensure(self.state.yaw);
         } else if self.dirty {
@@ -1217,6 +1218,7 @@ impl Core {
     /// `addOrnament(spec, col, row)`: drop an ornament whose centre is at screen cell `(col, row)`, anchored on the
     /// branch surface above. `None` when there is no anchor there.
     pub fn add_ornament(&mut self, spec: &OrnamentSpec, col: f64, row: f64) -> Option<Ornament> {
+        self.ensure_cloud();
         let kind = spec.kind;
         let bauble = kind == OrnType::Bauble;
         let r = if bauble { spec.radius() } else { 0.0 };
@@ -1250,6 +1252,7 @@ impl Core {
 
     /// `snapPreview(spec, col, row)`: outline (shape sprites) of where `add_ornament` would hang the ornament.
     pub fn snap_preview(&mut self, spec: &OrnamentSpec, col: f64, row: f64) -> Option<Vec<Sprite>> {
+        self.ensure_cloud();
         let kind = spec.kind;
         let r = if kind == OrnType::Bauble { spec.radius() } else { 0.0 };
         let n = self.find_anchor(kind, r, col, row)?;

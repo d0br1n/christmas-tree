@@ -205,6 +205,7 @@ impl Core {
             (self.strings, self.icicle_defs) = build_strings(self.seed, self.state.messy, &tiers);
             self.tiers = tiers;
             self.cloud = cloud;
+            self.cloud_trimmed = false;
             self.reanchor();
             self.dirty = true;
         }

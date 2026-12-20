@@ -837,3 +837,46 @@ fn save_file_defaults() {
     assert_eq!(ser["version"], 1);
     assert_eq!(ser["state"]["tinselWidth"], 1);
 }
+
+/// `trim_memory` drops the cloud and the engine rebuilds it when it needs it: every output stays the same as an
+/// engine that never trimmed (animated frames, a new view, spin, ornaments, strands, a messy rebuild).
+#[test]
+fn trim_memory_changes_nothing() {
+    let (mut a, mut b) = (new_engine(), new_engine());
+    b.trim_memory();
+    for fi in [0, 7, 100] {
+        assert_eq!(frame_snap(&mut a, fi), frame_snap(&mut b, fi), "frame {fi}");
+    }
+    assert_eq!(a.stats(), b.stats());
+    for e in [&mut a, &mut b] {
+        set(e, json!({"yaw": 0.9}));
+    }
+    assert_eq!(frame_snap(&mut a, 3), frame_snap(&mut b, 3), "new view");
+    b.trim_memory();
+    let spec = OrnamentSpec::default();
+    assert_eq!(a.add_ornament(&spec, 80.0, 50.0), b.add_ornament(&spec, 80.0, 50.0));
+    assert_eq!(frame_snap(&mut a, 4), frame_snap(&mut b, 4), "ornament added");
+    b.trim_memory();
+    for e in [&mut a, &mut b] {
+        let id = e.begin_strand(StrandKind::Tinsel, "gold", Some(2));
+        for (c, r) in [(70.0, 40.0), (75.0, 42.0), (82.0, 45.0)] {
+            e.extend_strand(id, c, r);
+        }
+        e.end_strand(id);
+    }
+    assert_eq!(format!("{:?}", a.strands()), format!("{:?}", b.strands()));
+    assert_eq!(frame_snap(&mut a, 5), frame_snap(&mut b, 5), "strand");
+    b.trim_memory();
+    for e in [&mut a, &mut b] {
+        set(e, json!({"spin": true}));
+    }
+    for fi in [6, 50] {
+        assert_eq!(frame_snap(&mut a, fi), frame_snap(&mut b, fi), "spin frame {fi}");
+    }
+    b.trim_memory();
+    for e in [&mut a, &mut b] {
+        set(e, json!({"spin": false, "messy": 0.7}));
+    }
+    assert_eq!(frame_snap(&mut a, 8), frame_snap(&mut b, 8), "messy rebuild");
+    assert_eq!(a.stats(), b.stats());
+}

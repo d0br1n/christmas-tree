@@ -550,6 +550,7 @@ impl Core {
 
     /// `compose(yaw)`: base layers, tree, strings, user strands, ornaments, icicles, the star topper; bumps `version`.
     pub fn compose(&mut self, yaw: f64) {
+        self.ensure_cloud();
         #[cfg(feature = "phase-timers")]
         let mut tt = std::time::Instant::now();
         self.sch.copy_from_slice(&self.bg.ch);

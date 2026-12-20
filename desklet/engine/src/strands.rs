@@ -170,6 +170,7 @@ impl Core {
     /// `extendStrand(st, col, row)`: add the branch point under screen cell `(col, row)` of the last composed view.
     /// False when no foliage is near, the strand is unknown, or the point is under 1.2 cells from the last one.
     pub fn extend_strand(&mut self, id: u32, col: f64, row: f64) -> bool {
+        self.ensure_cloud();
         if self.composed_yaw.is_nan() {
             self.ensure(self.state.yaw);
         }

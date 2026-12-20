@@ -100,6 +100,9 @@ pub struct Core {
     pub composed_yaw: f64,
     pub version: u32,
     pub dirty: bool,
+    /// The cloud was dropped by [`Core::trim_memory`] (`cloud_ns` samples); the next user rebuilds it.
+    pub(crate) cloud_trimmed: bool,
+    pub(crate) cloud_ns: usize,
     /// `groundTint`: the sparse set of snow / hill glyph cells the aurora tints (built on first use).
     pub(crate) ground_tint: OnceLock<Vec<u32>>,
     pub(crate) occlusion: OrnOcclusion,
@@ -110,6 +113,23 @@ pub struct Core {
 }
 
 impl Core {
+    /// See [`Engine::trim_memory`].
+    pub fn trim_memory(&mut self) {
+        if !self.cloud_trimmed {
+            self.cloud_ns = self.cloud.ns;
+            self.cloud = Cloud::default();
+            self.cloud_trimmed = true;
+        }
+    }
+
+    /// Rebuild the cloud dropped by [`Core::trim_memory`] (`buildCloud` is a pure function of the seed and `messy`).
+    pub(crate) fn ensure_cloud(&mut self) {
+        if self.cloud_trimmed {
+            self.cloud = build_cloud(self.seed, self.state.messy).1;
+            self.cloud_trimmed = false;
+        }
+    }
+
     /// `create({seed})`: auto-decorated with the default 64 ornaments.
     pub fn new(seed: u32) -> Core {
         Core::with_ornaments(seed, 64)
@@ -161,6 +181,8 @@ impl Core {
             composed_yaw: f64::NAN,
             version: 0,
             dirty: true,
+            cloud_trimmed: false,
+            cloud_ns: 0,
             ground_tint: OnceLock::new(),
             occlusion: OrnOcclusion::default(),
             scratch: RenderScratch::default(),
@@ -277,13 +299,22 @@ impl Engine {
     pub fn stats(&self) -> Stats {
         let c = &self.core;
         Stats {
-            samples: c.cloud.ns,
+            samples: if c.cloud_trimmed { c.cloud_ns } else { c.cloud.ns },
             bulbs: c.bulbs.len(),
             tinsel: c.tinsel_cells.len(),
             glints: c.glint_cells.len(),
             ornaments: c.ornaments.len(),
             version: c.version,
         }
+    }
+
+    /// Drop the tree's point cloud (about 10 MB) until the view next has to be composed (a new yaw, spin, a setting)
+    /// or an ornament or strand is placed: then it is rebuilt from the seed, identically, which takes a while (about
+    /// a tenth of a second). For a widget whose view stays put: animating frames do not need the cloud. The current
+    /// view is composed first, so the next frames do not rebuild it.
+    pub fn trim_memory(&mut self) {
+        self.ensure_view();
+        self.core.trim_memory();
     }
 
     /// `coverage(yaw)`: compose for `yaw` (default the state's) and report every ornament's owned cells and
