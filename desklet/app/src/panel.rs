@@ -59,7 +59,6 @@ const PREHUNG: [(&str, &str); 5] = [
 
 /// One chip of the ornament palette (`page.html`: `PAL`).
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)] // read by Task 18's palette chips
 pub struct PaletteItem {
     pub kind: OrnType,
     pub color: Option<&'static str>,
@@ -89,7 +88,6 @@ impl PaletteItem {
         }
     }
 
-    #[allow(dead_code)] // used by Task 18
     /// `specFor(p)`: baubles take the *Bauble size* slider's radius.
     pub fn spec(&self, bauble_size: f64) -> OrnamentSpec {
         OrnamentSpec {
@@ -146,17 +144,174 @@ const BRUSHES: [(&str, StrandKind, &str); 5] = [
 /// Index of *Custom tinsel* in [`BRUSHES`].
 const CUSTOM_BRUSH: usize = 3;
 
-/// A palette chip: the item and its button (Task 18 draws the preview into it and makes it draggable).
+/// A palette chip: the item and its button, which shows the ornament's preview (the tree view makes it draggable).
 #[derive(Clone)]
-#[allow(dead_code)] // read by Task 18
 pub struct PaletteChip {
     pub item: PaletteItem,
     pub button: gtk::Button,
 }
 
-/// The panel's widgets and values the tree view (Task 18) needs.
+/// A [`BrushSlot`] listener.
+type BrushListener = Rc<dyn Fn(Option<&Brush>)>;
+/// What pressing a recent colour does (set by the panel).
+type PickColor = Rc<dyn Fn(&str)>;
+
+/// The pressed brush, with change notification: the panel's brush buttons and the tree view (its cursor, and Esc
+/// letting go of the brush) both set it, and both follow it.
+#[derive(Default)]
+pub struct BrushSlot {
+    current: RefCell<Option<Brush>>,
+    listeners: RefCell<Vec<BrushListener>>,
+}
+
+impl BrushSlot {
+    pub fn get(&self) -> Option<Brush> {
+        self.current.borrow().clone()
+    }
+
+    /// Set the brush and, when it changed, tell every listener (the panel's presses the matching button, or none).
+    pub fn set(&self, brush: Option<Brush>) {
+        if *self.current.borrow() == brush {
+            return;
+        }
+        self.current.replace(brush.clone());
+        let listeners: Vec<_> = self.listeners.borrow().clone();
+        for f in listeners {
+            f(brush.as_ref());
+        }
+    }
+
+    /// `f` runs after every change. It must not keep a strong reference to what owns the slot.
+    pub fn connect_changed(&self, f: impl Fn(Option<&Brush>) + 'static) {
+        self.listeners.borrow_mut().push(Rc::new(f));
+    }
+}
+
+/// The recent custom tinsel colours (`page.html:325-336`, `#trecent`): up to 8 swatches, newest first, kept in memory
+/// for this window only. Pressing one uses that colour with the custom brush.
+pub struct RecentColors {
+    pub widget: gtk::Box,
+    list: RefCell<Vec<String>>,
+    on_pick: RefCell<Option<PickColor>>,
+}
+
+/// `page.html`: `recent.length = Math.min(recent.length, 8)`.
+const RECENT_MAX: usize = 8;
+
+impl RecentColors {
+    fn new() -> Rc<RecentColors> {
+        let widget = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+        widget.style_context().add_class("recent");
+        Rc::new(RecentColors {
+            widget,
+            list: RefCell::new(Vec::new()),
+            on_pick: RefCell::new(None),
+        })
+    }
+
+    /// The colours shown, newest first.
+    pub fn colors(&self) -> Vec<String> {
+        self.list.borrow().clone()
+    }
+
+    /// `addRecent(h)`: put `hex` (a normalised `#rrggbb`) first; anything else is ignored.
+    pub fn add(self: &Rc<Self>, hex: &str) {
+        if !is_hex(hex) {
+            return;
+        }
+        {
+            let mut list = self.list.borrow_mut();
+            list.retain(|c| c != hex);
+            list.insert(0, hex.to_string());
+            list.truncate(RECENT_MAX);
+        }
+        for child in self.widget.children() {
+            self.widget.remove(&child);
+        }
+        for c in self.colors() {
+            let b = gtk::Button::new();
+            b.style_context().add_class("swatch-btn");
+            b.set_tooltip_text(Some(&c));
+            let sw = Swatch::new(16);
+            sw.set_hex(&c);
+            b.add(&sw.area);
+            let w = Rc::downgrade(self);
+            let hex = c.clone();
+            b.connect_clicked(move |_| {
+                let pick = w.upgrade().and_then(|r| r.on_pick.borrow().clone());
+                if let Some(f) = pick {
+                    f(&hex);
+                }
+            });
+            b.show_all();
+            self.widget.add(&b);
+        }
+    }
+
+    /// The swatch buttons (tests).
+    #[cfg(test)]
+    pub fn buttons(&self) -> Vec<gtk::Button> {
+        self.widget
+            .children()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .collect()
+    }
+}
+
+/// `#rrggbb`.
+fn is_hex(s: &str) -> bool {
+    s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// A small rounded square of one colour (`.swatch`), drawn by Cairo so no per-widget style sheet is needed.
 #[derive(Clone)]
-#[allow(dead_code)] // read by Task 18's TreeView
+pub(crate) struct Swatch {
+    pub(crate) area: gtk::DrawingArea,
+    rgb: Rc<Cell<(f64, f64, f64)>>,
+}
+
+impl Swatch {
+    fn new(size: i32) -> Swatch {
+        let area = gtk::DrawingArea::new();
+        area.set_size_request(size, size);
+        area.set_valign(gtk::Align::Center);
+        let rgb = Rc::new(Cell::new((0.31, 0.76, 1.0)));
+        let c = rgb.clone();
+        area.connect_draw(move |a, cr| {
+            let (w, h) = (f64::from(a.allocated_width()), f64::from(a.allocated_height()));
+            let (r, g, b) = c.get();
+            rounded(cr, 0.5, 0.5, w - 1.0, h - 1.0, 3.0);
+            cr.set_source_rgb(r, g, b);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.33);
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+            glib::Propagation::Stop
+        });
+        Swatch { area, rgb }
+    }
+
+    fn set_hex(&self, hex: &str) {
+        if let Ok(c) = gdk::RGBA::parse(hex) {
+            self.rgb.set((c.red(), c.green(), c.blue()));
+            self.area.queue_draw();
+        }
+    }
+}
+
+fn rounded(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    use std::f64::consts::FRAC_PI_2;
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -FRAC_PI_2, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, FRAC_PI_2);
+    cr.arc(x + r, y + h - r, r, FRAC_PI_2, PI);
+    cr.arc(x + r, y + r, r, PI, 3.0 * FRAC_PI_2);
+    cr.close_path();
+}
+
+/// The panel's widgets and values the tree view needs.
+#[derive(Clone)]
 pub struct PanelHandles {
     pub palette: Vec<PaletteChip>,
     /// *Bauble size* 0.8-4 (UI only, not saved).
@@ -170,7 +325,12 @@ pub struct PanelHandles {
     /// *Turn speed* 0.2-2 (UI only): how fast the tree turns while painting a strand.
     pub turn_speed: gtk::Scale,
     /// The brush that is pressed, if any (UI only).
-    pub brush: Rc<RefCell<Option<Brush>>>,
+    pub brush: Rc<BrushSlot>,
+    /// *Decorate for me* and *Take all down*: the tree view lets go of the selection after them (`page.html:235-236`).
+    pub auto: gtk::Button,
+    pub clear: gtk::Button,
+    /// The recent custom colours: painting with the custom brush adds its colour (`page.html:378`).
+    pub recent: Rc<RecentColors>,
 }
 
 /// A slider with its value label; the label follows the slider whoever moves it.
@@ -224,6 +384,8 @@ pub(crate) struct Controls {
     pub(crate) light_colors: gtk::ComboBoxText,
     pub(crate) prehung: gtk::ComboBoxText,
     pub(crate) color: gtk::ColorButton,
+    /// The swatch on *Custom tinsel* (`#tswatch`): the custom colour.
+    pub(crate) tswatch: Swatch,
     pub(crate) brushes: Vec<gtk::ToggleButton>,
     pub(crate) auto: gtk::Button,
     pub(crate) clear: gtk::Button,
@@ -370,6 +532,58 @@ fn toggle(label: &str) -> gtk::ToggleButton {
     gtk::ToggleButton::with_label(label)
 }
 
+/// A muted note under a section's controls (`.small`).
+fn small(text: &str) -> gtk::Label {
+    let l = gtk::Label::new(Some(text));
+    l.set_xalign(0.0);
+    l.set_line_wrap(true);
+    l.set_max_width_chars(40);
+    l.style_context().add_class("small");
+    l
+}
+
+/// The largest a chip's picture is drawn (the page draws it the chip's width, and as tall as that makes it).
+const CHIP_PIC_W: f64 = 56.0;
+const CHIP_PIC_H: f64 = 56.0;
+
+/// The palette chips (`buildPalette`): each ornament's preview, painted at the page's 9 × 15 px cell with a fixed
+/// bauble radius of 1.9 (the candy cane with a heavier pen), above its name.
+fn palette_chips() -> Vec<PaletteChip> {
+    let mut atlas = render::Atlas::new(9.0, 15.0);
+    PALETTE
+        .iter()
+        .map(|item| {
+            let mut spec = item.spec(1.9);
+            if item.kind != OrnType::Bauble {
+                spec.r = None;
+            }
+            let cells = engine::ornaments::preview_ornament(&spec);
+            let pic = crate::preview::paint(&cells, &mut atlas, 9, 15.0, item.kind == OrnType::Cane);
+            let image = match pic.fitted(CHIP_PIC_W, CHIP_PIC_H) {
+                Some(surface) => gtk::Image::from_surface(Some(&surface)),
+                None => gtk::Image::new(),
+            };
+            image.set_size_request(-1, CHIP_PIC_H as i32);
+            let label = gtk::Label::new(Some(item.label));
+            let inner = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            inner.pack_start(&image, true, true, 0);
+            inner.pack_start(&label, false, false, 0);
+            let button = gtk::Button::new();
+            button.add(&inner);
+            button.style_context().add_class("chip");
+            button.set_tooltip_text(Some(&format!(
+                "Hang a {}",
+                if item.kind == OrnType::Bauble {
+                    format!("{} bauble", item.label)
+                } else {
+                    item.label.to_string()
+                }
+            )));
+            PaletteChip { item: *item, button }
+        })
+        .collect()
+}
+
 /// `#rrggbb` of a colour button's colour.
 fn hex_of(c: &gdk::RGBA) -> String {
     let ch = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -413,14 +627,7 @@ fn build_panel() -> (Controls, PanelHandles, gtk::Box) {
     // ---- Decorate
     let bauble_size = Slider::new(0.8, 4.0, 0.1, 1, fmt_size);
     bauble_size.set(2.2);
-    let palette: Vec<PaletteChip> = PALETTE
-        .iter()
-        .map(|item| {
-            let button = gtk::Button::with_label(item.label);
-            button.style_context().add_class("chip");
-            PaletteChip { item: *item, button }
-        })
-        .collect();
+    let palette = palette_chips();
     let chips: Vec<&gtk::Widget> = palette.iter().map(|c| c.button.upcast_ref()).collect();
     let auto = gtk::Button::with_label("Decorate for me");
     let clear = gtk::Button::with_label("Take all down");
@@ -440,19 +647,46 @@ fn build_panel() -> (Controls, PanelHandles, gtk::Box) {
     selbox.add(&selname);
     selbox.add(&row("Colour", &selcol, None));
     selbox.add(&grid(&[selrm.upcast_ref(), seldone.upcast_ref()], 2));
+    selbox.add(&small("Drag it to move it. Delete removes it, Esc lets go."));
+    // hidden until an ornament is selected; its contents are shown now, so showing the box shows them
+    selbox.show_all();
     selbox.set_no_show_all(true);
     selbox.hide();
 
     let decorate = section("Decorate");
     decorate.add(&slider_row("Bauble size", &bauble_size));
     decorate.add(&grid(&chips, 4));
+    decorate.add(&small(
+        "Drag onto a branch, or press one to hang it somewhere on the front of the tree.",
+    ));
     decorate.add(&grid(&[auto.upcast_ref(), clear.upcast_ref()], 2));
 
     // ---- Tinsel & lights brushes
-    let brushes: Vec<gtk::ToggleButton> = BRUSHES.iter().map(|(label, ..)| toggle(label)).collect();
+    let tswatch = Swatch::new(11);
+    let brushes: Vec<gtk::ToggleButton> = BRUSHES
+        .iter()
+        .enumerate()
+        .map(|(k, (label, ..))| {
+            if k != CUSTOM_BRUSH {
+                return toggle(label);
+            }
+            // *Custom tinsel* shows its colour (`#tswatch`)
+            let b = gtk::ToggleButton::new();
+            let inner = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            inner.set_halign(gtk::Align::Center);
+            inner.pack_start(&tswatch.area, false, false, 0);
+            inner.pack_start(&gtk::Label::new(Some(label)), false, false, 0);
+            b.add(&inner);
+            b
+        })
+        .collect();
     let color = gtk::ColorButton::with_rgba(&gdk::RGBA::parse("#4fc3ff").unwrap_or(gdk::RGBA::WHITE));
     color.style_context().add_class("colorbtn");
     color.set_halign(gtk::Align::Start);
+    let recent = RecentColors::new();
+    let color_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    color_row.pack_start(&color, false, false, 0);
+    color_row.pack_start(&recent.widget, true, true, 0);
     let twidth = Slider::new(1.0, 5.0, 1.0, 0, fmt_width);
     let turn_speed = Slider::new(0.2, 2.0, 0.05, 2, fmt_speed);
     turn_speed.set(0.8);
@@ -461,7 +695,10 @@ fn build_panel() -> (Controls, PanelHandles, gtk::Box) {
     let brush_section = section("Tinsel & lights brushes");
     let brush_widgets: Vec<&gtk::Widget> = brushes.iter().map(|b| b.upcast_ref()).collect();
     brush_section.add(&grid(&brush_widgets, 3));
-    brush_section.add(&row("Custom colour", &color, None));
+    brush_section.add(&row("Custom colour", &color_row, None));
+    brush_section.add(&small(
+        "Pick one, then press and hold on the tree. It turns while you hold; move up or down to wind the strand around it.",
+    ));
     brush_section.add(&slider_row("Tinsel width", &twidth));
     brush_section.add(&slider_row("Turn speed", &turn_speed));
     brush_section.add(&grid(&[undo.upcast_ref(), clear_strands.upcast_ref()], 2));
@@ -544,7 +781,10 @@ fn build_panel() -> (Controls, PanelHandles, gtk::Box) {
         selrm,
         seldone,
         turn_speed: turn_speed.scale.clone(),
-        brush: Rc::new(RefCell::new(None)),
+        brush: Rc::new(BrushSlot::default()),
+        auto: auto.clone(),
+        clear: clear.clone(),
+        recent,
     };
     let ui = Controls {
         play,
@@ -564,6 +804,7 @@ fn build_panel() -> (Controls, PanelHandles, gtk::Box) {
         light_colors,
         prehung,
         color,
+        tswatch,
         brushes,
         auto,
         clear,
@@ -698,11 +939,31 @@ impl Panel {
                 ..StatePatch::default()
             });
         }));
-        ui.color
-            .connect_color_set(cb!(self, |i, b| i.on_custom_color(&hex_of(&b.rgba()))));
-        // ---- brushes: one at a time, pressing the pressed one lets go (`setTool`)
+        // a picked colour is used at once, and kept with the recent ones (`page.html:348-349`: `input`, `change`)
+        ui.color.connect_color_set(cb!(self, |i, b| {
+            i.on_custom_color(&hex_of(&b.rgba()));
+            let hex = i.env.engine.borrow().state().tinsel_color.clone();
+            i.handles.recent.add(&hex);
+        }));
+        {
+            let w = Rc::downgrade(self);
+            *self.handles.recent.on_pick.borrow_mut() = Some(Rc::new(move |hex: &str| {
+                if let Some(i) = w.upgrade() {
+                    i.on_custom_color(hex);
+                }
+            }));
+        }
+        // ---- brushes: one at a time, pressing the pressed one lets go (`setTool`); the buttons follow the slot
         for (idx, button) in ui.brushes.iter().enumerate() {
             button.connect_toggled(cb!(self, |i, b| i.on_brush(idx, b)));
+        }
+        {
+            let w = Rc::downgrade(self);
+            self.handles.brush.connect_changed(move |b| {
+                if let Some(i) = w.upgrade() {
+                    i.show_brush(b);
+                }
+            });
         }
         // ---- buttons
         ui.auto.connect_clicked(cb!(self, |i| {
@@ -849,26 +1110,25 @@ impl Panel {
         if self.syncing.get() {
             return;
         }
-        let mut brush = self.handles.brush.borrow_mut();
+        let this = Brush {
+            kind: BRUSHES[idx].1,
+            color: BRUSHES[idx].2,
+        };
+        let slot = &self.handles.brush;
         if button.is_active() {
-            *brush = Some(Brush {
-                kind: BRUSHES[idx].1,
-                color: BRUSHES[idx].2,
-            });
-            drop(brush);
-            self.syncing.set(true);
-            for (k, b) in self.ui.brushes.iter().enumerate() {
-                if k != idx {
-                    b.set_active(false);
-                }
-            }
-            self.syncing.set(false);
-        } else if brush
-            .as_ref()
-            .is_some_and(|b| b.color == BRUSHES[idx].2 && b.kind == BRUSHES[idx].1)
-        {
-            *brush = None;
+            slot.set(Some(this));
+        } else if slot.get().as_ref() == Some(&this) {
+            slot.set(None);
         }
+    }
+
+    /// Press the button of `brush` and let go of the others (the slot changed, from here or from the tree view).
+    fn show_brush(&self, brush: Option<&Brush>) {
+        let was = self.syncing.replace(true);
+        for (b, (_, kind, color)) in self.ui.brushes.iter().zip(BRUSHES) {
+            b.set_active(brush.is_some_and(|x| x.kind == kind && x.color == color));
+        }
+        self.syncing.set(was);
     }
 
     /// Set every widget from `s`.
@@ -909,6 +1169,7 @@ impl Panel {
         if let Ok(c) = gdk::RGBA::parse(s.tinsel_color.as_str()) {
             ui.color.set_rgba(&c);
         }
+        ui.tswatch.set_hex(&s.tinsel_color);
         self.syncing.set(false);
     }
 
@@ -1090,7 +1351,7 @@ mod tests {
             let fx = Fixture::new("brush");
             let d = Harness::new(&fx);
             let b = &d.panel.ui.brushes;
-            let current = || d.panel.handles.brush.borrow().clone();
+            let current = || d.panel.handles.brush.get();
             assert_eq!(current(), None);
             b[0].set_active(true);
             assert_eq!(
@@ -1105,6 +1366,63 @@ mod tests {
             assert_eq!(current().map(|x| x.kind), Some(StrandKind::Lights));
             b[4].set_active(false);
             assert_eq!(current(), None, "pressing the pressed one lets go");
+        });
+    }
+
+    /// Recent custom colours (`addRecent`): newest first, no repeats, at most 8; pressing one uses it with the custom
+    /// brush (`setCustom(c, true)`), and the *Custom tinsel* swatch follows the colour.
+    #[test]
+    fn recent_colours_follow_the_page() {
+        on_gtk_thread(|| {
+            let fx = Fixture::new("recent");
+            let d = Harness::new(&fx);
+            let recent = d.panel.handles().recent;
+            for k in 0..10 {
+                recent.add(&format!("#0000{k:02x}"));
+            }
+            recent.add("#000003");
+            recent.add("not a colour");
+            let list = recent.colors();
+            assert_eq!(list.len(), 8);
+            assert_eq!(list[0], "#000003");
+            assert_eq!(list[1], "#000009");
+            assert_eq!(list.iter().filter(|c| *c == "#000003").count(), 1);
+            assert_eq!(recent.buttons().len(), 8);
+            recent.buttons()[1].clicked();
+            assert_eq!(fx.engine.borrow().state().tinsel_color, "#000009");
+            assert_eq!(
+                d.panel.handles().brush.get(),
+                Some(Brush {
+                    kind: StrandKind::Tinsel,
+                    color: "custom"
+                })
+            );
+            assert!(d.panel.ui.brushes[CUSTOM_BRUSH].is_active());
+            d.panel.sync_if_changed();
+            assert_eq!(d.panel.ui.tswatch.rgb.get(), (0.0, 0.0, 9.0 / 255.0));
+        });
+    }
+
+    /// Setting the brush slot from outside the panel (the tree view's Esc) presses or lets go of the buttons.
+    #[test]
+    fn brush_buttons_follow_the_slot() {
+        on_gtk_thread(|| {
+            let fx = Fixture::new("slot");
+            let d = Harness::new(&fx);
+            let slot = d.panel.handles().brush;
+            let seen = Rc::new(Cell::new(0));
+            let s = seen.clone();
+            slot.connect_changed(move |_| s.set(s.get() + 1));
+            d.panel.ui.brushes[1].set_active(true);
+            assert_eq!(seen.get(), 1, "listeners hear the buttons");
+            slot.set(None);
+            assert!(d.panel.ui.brushes.iter().all(|b| !b.is_active()));
+            slot.set(Some(Brush {
+                kind: StrandKind::Lights,
+                color: "",
+            }));
+            assert!(d.panel.ui.brushes[4].is_active());
+            assert_eq!(seen.get(), 3);
         });
     }
 

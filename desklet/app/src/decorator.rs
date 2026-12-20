@@ -1,104 +1,34 @@
 //! The decorator window: a normal GTK3 window with the tree on the left and the control panel (`panel`) on the right.
 //!
-//! This file is the window and its lifecycle: the display-only tree view, the 20 fps tick, the style sheet, and what
-//! happens at the end (the view's renderer is dropped, the style sheet removed, the `connect_closed` callbacks run).
-//! The app (`main.rs`) freezes the desklet while a window is open and undoes that when it closes.
-//!
-//! The tree view here is [`PreviewView`], display only: a second [`Renderer`] drawing the shared engine at the
-//! desklet's 20 fps clock. Task 18 replaces it with the interactive `TreeView`.
+//! This file is the window and its lifecycle: the interactive tree view ([`TreeView`]: a second renderer on the shared
+//! engine at the desklet's wall-clock frame index), the 20 fps tick, the keys, the style sheet, and what happens at the
+//! end (the view's buffers are dropped, the style sheet removed, the `connect_closed` callbacks run). The app
+//! (`main.rs`) freezes the desklet while a window is open and undoes that when it closes.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
 use engine::Engine;
 use gtk::gdk;
 use gtk::prelude::*;
-use render::{DamageMode, Renderer};
 
-use crate::desklet::{WIN_H, WIN_W, frame_index_now, next_tick_delay_ms, paint_pixels, unix_ms_now};
-use crate::panel::{PANEL_W, Panel, PanelEnv, PanelHandles};
+use crate::desklet::{WIN_H, WIN_W, frame_index_now, next_tick_delay_ms, unix_ms_now};
+use crate::panel::{PANEL_W, Panel, PanelEnv};
 use crate::persist::Saver;
+use crate::tree_view::TreeView;
 
 /// The panel's CSS, loaded for this window only.
 const STYLE: &str = include_str!("style.css");
 /// The style class of the window; `style.css` only styles what is inside a window with it.
 const STYLE_CLASS: &str = "xmas-deco";
 
-/// The display-only tree view: a second renderer on the shared engine, at the desklet's wall-clock frame index.
-/// (Task 18 replaces it with `TreeView`.)
-struct PreviewView {
-    area: gtk::DrawingArea,
-    /// `None` once the window is closed: its buffers are freed with the window, not with the last reference to it.
-    renderer: Rc<RefCell<Option<Renderer>>>,
-    engine: Rc<RefCell<Engine>>,
-    last_fi: Cell<Option<i64>>,
-    dirty: Cell<bool>,
-}
-
-impl PreviewView {
-    fn new(engine: Rc<RefCell<Engine>>) -> PreviewView {
-        let mut renderer = Renderer::new(WIN_W, WIN_H);
-        renderer.set_damage_mode(DamageMode::Bounds);
-        let renderer = Rc::new(RefCell::new(Some(renderer)));
-        let area = gtk::DrawingArea::new();
-        area.set_size_request(WIN_W as i32, WIN_H as i32);
-        area.set_halign(gtk::Align::Center);
-        area.set_valign(gtk::Align::Start);
-        let r = renderer.clone();
-        area.connect_draw(move |_, cr| {
-            if let Some(renderer) = r.borrow().as_ref() {
-                paint_pixels(renderer, cr);
-            }
-            glib::Propagation::Stop
-        });
-        PreviewView {
-            area,
-            renderer,
-            engine,
-            last_fi: Cell::new(None),
-            dirty: Cell::new(true),
-        }
-    }
-
-    /// The frame on screen (the clock's, before the first one is drawn).
-    fn shown_fi(&self) -> i64 {
-        self.last_fi.get().unwrap_or_else(frame_index_now)
-    }
-
-    /// A setting changed: draw again at the next tick, even when paused.
-    fn invalidate(&self) {
-        self.dirty.set(true);
-    }
-
-    /// Draw the current frame if it is new (playing) or something changed.
-    fn tick(&self, playing: bool) {
-        let fi = if playing { frame_index_now() } else { self.shown_fi() };
-        if self.last_fi.get() == Some(fi) && !self.dirty.get() {
-            return;
-        }
-        let mut renderer = self.renderer.borrow_mut();
-        let Some(renderer) = renderer.as_mut() else { return };
-        self.last_fi.set(Some(fi));
-        self.dirty.set(false);
-        let damage = renderer.draw(&mut self.engine.borrow_mut(), fi, None, &[]);
-        for r in &damage.rects {
-            self.area.queue_draw_area(r.x, r.y, r.w, r.h);
-        }
-    }
-
-    /// Free the renderer's buffers.
-    fn release(&self) {
-        self.renderer.borrow_mut().take();
-    }
-}
-
 /// A `connect_closed` callback.
 type ClosedCallback = Box<dyn Fn(i64)>;
 
 struct Inner {
     window: gtk::Window,
-    view: Rc<PreviewView>,
+    view: Rc<TreeView>,
     panel: Rc<Panel>,
     /// Pause, shared with the app and the panel's Play / Pause (not saved).
     paused: Rc<Cell<bool>>,
@@ -124,25 +54,32 @@ impl DecoratorWindow {
         window.style_context().add_class(STYLE_CLASS);
         let css = install_style();
 
-        let view = Rc::new(PreviewView::new(engine.clone()));
+        // the panel asks the view for its frame and to redraw; the view is made from the panel's widgets, just after
+        let slot: Rc<OnceCell<Rc<TreeView>>> = Rc::new(OnceCell::new());
         let panel = Panel::new(PanelEnv {
-            engine,
-            saver,
+            engine: engine.clone(),
+            saver: saver.clone(),
             shown_fi: {
-                let view = view.clone();
-                Box::new(move || view.shown_fi())
+                let slot = slot.clone();
+                Box::new(move || slot.get().map_or_else(frame_index_now, |v| v.shown_fi()))
             },
             invalidate: {
-                let view = view.clone();
-                Box::new(move || view.invalidate())
+                let slot = slot.clone();
+                Box::new(move || {
+                    if let Some(v) = slot.get() {
+                        v.invalidate();
+                    }
+                })
             },
             paused: paused.clone(),
         });
+        let view = TreeView::new(engine, saver, &panel.handles());
+        let _ = slot.set(view.clone());
 
         // the tree on the left (scrolls on a screen too small for it), the panel on the right
         let stage = gtk::Box::new(gtk::Orientation::Vertical, 0);
         stage.style_context().add_class("stage");
-        stage.pack_start(&view.area, false, false, 0);
+        stage.pack_start(view.widget(), false, false, 0);
         let left = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
         left.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
         left.set_shadow_type(gtk::ShadowType::None);
@@ -179,6 +116,13 @@ impl DecoratorWindow {
                 }
             });
         }
+        {
+            let w = Rc::downgrade(&inner);
+            inner.window.connect_key_press_event(move |win, ev| match w.upgrade() {
+                Some(i) if !typing_focus(win) && i.view.key(ev.keyval()) => glib::Propagation::Stop,
+                _ => glib::Propagation::Proceed,
+            });
+        }
         // the first frame is drawn before the window is shown
         inner.view.tick(!inner.paused.get());
         inner.schedule();
@@ -209,18 +153,19 @@ impl DecoratorWindow {
     pub fn press_play(&self) {
         self.inner.panel.ui.play.clicked();
     }
+}
 
-    /// The widgets Task 18's tree view works with.
-    #[allow(dead_code)] // used by Task 18's TreeView
-    pub fn panel_handles(&self) -> PanelHandles {
-        self.inner.panel.handles()
-    }
+/// The focus is on a control that uses the keys itself (a slider, a list, a text field): the tree's keys are not
+/// taken from it (`page.html:305`: `INPUT`, `SELECT`, `TEXTAREA`).
+fn typing_focus(win: &gtk::Window) -> bool {
+    let Some(f) = win.focused_widget() else { return false };
+    f.is::<gtk::Range>() || f.is::<gtk::Entry>() || f.ancestor(gtk::ComboBox::static_type()).is_some()
 }
 
 impl Inner {
     fn on_destroy(&self) {
         self.closed.set(true);
-        self.view.release();
+        self.view.release_buffers();
         if let (Some(css), Some(screen)) = (&self.css, gdk::Screen::default()) {
             gtk::StyleContext::remove_provider_for_screen(&screen, css);
         }
@@ -351,10 +296,12 @@ mod tests {
             let d = DecoratorWindow::new(engine.clone(), fx.saver.clone(), Rc::default());
             let i = &d.inner;
             i.panel.set_playing(false);
-            i.view.last_fi.set(Some(4242));
+            i.view.hold(4242);
             let picture = |i: &Inner| {
                 i.view.tick(false);
-                i.view.renderer.borrow().as_ref().expect("renderer").pixels().to_vec()
+                let px = i.view.pixels();
+                assert!(!px.is_empty(), "the view has a renderer");
+                px
             };
             let seen = RefCell::new(picture(i));
             let check = |name: &str, act: &dyn Fn(&Controls)| {
@@ -416,10 +363,10 @@ mod tests {
             let closed = Rc::new(Cell::new(0));
             let c = closed.clone();
             d.connect_closed(move |_| c.set(c.get() + 1));
-            assert!(d.inner.view.renderer.borrow().is_some());
+            assert!(d.inner.view.has_renderer());
             d.close();
             assert_eq!(closed.get(), 1);
-            assert!(d.inner.view.renderer.borrow().is_none());
+            assert!(!d.inner.view.has_renderer());
             d.inner.tick(); // a late tick draws nothing and does not panic
         });
     }
@@ -451,12 +398,18 @@ mod tests {
             let inner = Rc::downgrade(&d.inner);
             let panel = Rc::downgrade(&d.inner.panel);
             let view = Rc::downgrade(&d.inner.view);
+            let area = d.inner.view.widget().downgrade();
+            let chip = d.inner.panel.handles().palette[0].button.downgrade();
+            let selcol = d.inner.panel.handles().selcol.downgrade();
             d.close();
             drop(d);
             pump(Duration::from_millis(120));
             assert!(inner.upgrade().is_none(), "the decorator state is freed");
             assert!(panel.upgrade().is_none(), "the panel is freed");
             assert!(view.upgrade().is_none(), "the tree view is freed");
+            assert!(area.upgrade().is_none(), "its drawing area is finalised");
+            assert!(chip.upgrade().is_none(), "the palette chips are finalised");
+            assert!(selcol.upgrade().is_none(), "the selection box is finalised");
             assert!(window.upgrade().is_none(), "the window is finalised");
             assert!(button.upgrade().is_none(), "its buttons are finalised");
             assert!(scale.upgrade().is_none(), "its sliders are finalised");

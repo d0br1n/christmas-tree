@@ -20,6 +20,8 @@ mod desklet;
 mod gtk_test;
 mod panel;
 mod persist;
+mod preview;
+mod tree_view;
 mod xshm;
 
 use std::cell::{Cell, RefCell};

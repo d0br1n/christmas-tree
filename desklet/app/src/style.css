@@ -168,3 +168,11 @@ window.xmas-deco menuitem:hover {
   background-color: #1a2140;
   color: #f3c94f;
 }
+
+window.xmas-deco button.swatch-btn {
+  padding: 2px;
+  min-width: 0;
+  min-height: 0;
+  border-radius: 5px;
+  border-color: rgba(255, 255, 255, 0.25);
+}
