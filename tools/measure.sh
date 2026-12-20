@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# Measure what the desklet costs: CPU of xmas-tree and the extra CPU it makes Xorg and cinnamon spend, its memory
+# (RSS and PSS) and how long it takes to show its first frame.
+#
+# CPU is read from /proc/<pid>/stat (utime + stime, all threads) at the start and the end of a sampling window and
+# given in % of ONE core, and also as ms of CPU per animation frame (20 fps), which depends much less on the clock
+# speed the power mode allows. `pidstat` is not needed.
+#
+# Usage: tools/measure.sh [options] MODE
+#   MODE
+#     baseline   sample Xorg and cinnamon with no widget running
+#     still      launch the widget (spin off), warm up, sample it together with Xorg and cinnamon, then stop it
+#     spin       the same with XMAS_SPIN=1 (the tree turns)
+#     ab         alternate baseline and widget runs (-n pairs, starting and ending with a baseline) and print the
+#                widget's total cost: its own CPU + (Xorg, cinnamon) minus the mean of the neighbouring baselines.
+#                Add -s to run the widget with spin.
+#   Options
+#     -t SECONDS  sampling window (default 60, or 30 for spin)
+#     -w SECONDS  warm-up after launch before sampling (default 5)
+#     -n PAIRS    pairs for `ab` (default 2)
+#     -s          spin, for `ab`
+#     -b PATH     the binary (default desklet/target/release/xmas-tree next to this script)
+#
+# Every line shows the power state, because "% of one core" swings with the clock: AC or battery, the power profile,
+# the EPP, and the mean CPU clock (scaling_cur_freq over all cores, sampled each second of the window). Only compare
+# runs made in the same power state. It also shows the machine's background: all-core busy (in % of one core,
+# without xmas-tree) and the 1-minute load average.
+#
+# The script only ever stops the widget process it started itself (by PID). It refuses to run while another
+# xmas-tree is running: a second launch would only forward to the first one (GApplication) and exit. It never
+# changes the power profile or the governor.
+set -euo pipefail
+export LC_ALL=C
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+bin="$here/../desklet/target/release/xmas-tree"
+secs=""
+warm=5
+pairs=2
+ab_spin=0
+fps=20
+while getopts "t:w:n:sb:h" opt; do
+    case $opt in
+        t) secs=$OPTARG ;;
+        w) warm=$OPTARG ;;
+        n) pairs=$OPTARG ;;
+        s) ab_spin=1 ;;
+        b) bin=$OPTARG ;;
+        *) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2 ;;
+    esac
+done
+shift $((OPTIND - 1))
+mode=${1:-}
+[[ $mode =~ ^(baseline|still|spin|ab)$ ]] || { echo "MODE must be baseline, still, spin or ab (-h for help)" >&2; exit 2; }
+
+hz=$(getconf CLK_TCK)
+xorg=$(pgrep -x Xorg | head -1)
+cinn=$(pgrep -x cinnamon | head -1)
+[[ -n $xorg && -n $cinn ]] || { echo "Xorg or cinnamon not found" >&2; exit 1; }
+
+# utime + stime of a pid, in clock ticks (0 if it is gone)
+ticks() { awk '{ sub(/^.*\) /, ""); print $12 + $13 }' "/proc/$1/stat" 2>/dev/null || echo 0; }
+# all-core busy and total jiffies from /proc/stat
+sys_busy() { awk '/^cpu / { t = 0; for (i = 2; i <= 9; i++) t += $i; print t - $5 - $6, t }' /proc/stat; }
+smaps() { awk -v k="$2:" '$1 == k { print $2 }' "/proc/$1/smaps_rollup" 2>/dev/null || echo 0; }
+pct() { awk -v a="$1" -v b="$2" -v s="$3" -v hz="$hz" 'BEGIN { printf "%.2f", (b - a) * 100 / (s * hz) }'; }
+# mean clock over all cores now, in MHz
+cur_mhz() { cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_cur_freq 2>/dev/null | awk '{ s += $1; n++ } END { printf "%d", n ? s / n / 1000 : 0 }'; }
+# "AC|battery profile epp"
+power_state() {
+    local src=battery p epp
+    for d in /sys/class/power_supply/*; do
+        [[ $(cat "$d/type" 2>/dev/null) == Mains && $(cat "$d/online" 2>/dev/null) == 1 ]] && src=AC
+    done
+    p=$(powerprofilesctl get 2>/dev/null || echo "?")
+    epp=$(cat /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference 2>/dev/null || echo "?")
+    echo "$src $p $epp"
+}
+
+# sample N seconds: prints "app xorg cinnamon background load mhz"
+sample() {
+    local app=$1 n=$2 a0 x0 c0 s0 a1 x1 c1 s1 mhz=0 i
+    a0=$( [[ -n $app ]] && ticks "$app" || echo 0 ); x0=$(ticks "$xorg"); c0=$(ticks "$cinn"); s0=$(sys_busy)
+    for ((i = 0; i < n; i++)); do
+        sleep 1
+        mhz=$((mhz + $(cur_mhz)))
+    done
+    a1=$( [[ -n $app ]] && ticks "$app" || echo 0 ); x1=$(ticks "$xorg"); c1=$(ticks "$cinn"); s1=$(sys_busy)
+    local ap xp cp bg
+    ap=$(pct "$a0" "$a1" "$n"); xp=$(pct "$x0" "$x1" "$n"); cp=$(pct "$c0" "$c1" "$n")
+    # background = everything busy on the machine except the widget, in % of one core
+    bg=$(awk -v s0="$s0" -v s1="$s1" -v ap="$ap" -v n="$(nproc)" 'BEGIN {
+        split(s0, p, " "); split(s1, q, " ");
+        printf "%.1f", (q[1] - p[1]) * 100 * n / (q[2] - p[2]) - ap }')
+    echo "$ap $xp $cp $bg $(cut -d' ' -f1 /proc/loadavg) $((mhz / n))"
+}
+
+check_free() {
+    if pgrep -x xmas-tree >/dev/null; then
+        echo "an xmas-tree is already running (pid $(pgrep -x xmas-tree | tr '\n' ' ')); stop it first" >&2
+        exit 1
+    fi
+}
+
+# ms of CPU per frame from % of one core: % / 100 * 1000 ms / fps
+ms_per_frame() { awk -v p="$1" -v f="$fps" 'BEGIN { printf "%.2f", p * 10 / f }'; }
+
+run_baseline() {
+    local n=${secs:-60} pw
+    check_free
+    pw=$(power_state)
+    read -r _ xp cp bg ld mhz < <(sample "" "$n")
+    printf "baseline %3ss  %42s xorg %6s%%  cinnamon %6s%%  | %s %4s MHz | background %6s%%  load %s\n" \
+        "$n" "" "$xp" "$cp" "$pw" "$mhz" "$bg" "$ld"
+    LAST="$xp $cp"
+}
+
+run_widget() {
+    local spin=$1 n=${secs:-} label=still pw
+    [[ $spin == 1 ]] && label=spin
+    [[ -n $n ]] || { [[ $spin == 1 ]] && n=30 || n=60; }
+    check_free
+    [[ -x $bin ]] || { echo "no binary at $bin (cargo build --release -p app)" >&2; exit 1; }
+    local t0 pid first=-1 t
+    t0=$(date +%s%N)
+    XMAS_SPIN=$spin "$bin" >/dev/null 2>&1 &
+    pid=$!
+    trap 'kill "$pid" 2>/dev/null || true' EXIT
+    # first frame: the window is drawn before it is shown, so "viewable" = the first frame is on screen
+    for _ in $(seq 1 500); do
+        if xwininfo -name "Christmas tree" 2>/dev/null | grep -q IsViewable; then
+            t=$(date +%s%N); first=$(( (t - t0) / 1000000 )); break
+        fi
+        sleep 0.01
+    done
+    sleep "$warm"
+    kill -0 "$pid" 2>/dev/null || { echo "xmas-tree (pid $pid) exited early" >&2; exit 1; }
+    pw=$(power_state)
+    read -r ap xp cp bg ld mhz < <(sample "$pid" "$n")
+    local rss pss anon
+    rss=$(smaps "$pid" Rss); pss=$(smaps "$pid" Pss); anon=$(smaps "$pid" Anonymous)
+    kill "$pid"; wait "$pid" 2>/dev/null || true
+    trap - EXIT
+    printf "%-8s %3ss  app %6s%% (%5s ms/frame, %5.1f Mcycles/frame)  xorg %6s%%  cinnamon %6s%%  | %s %4s MHz | rss %5.1f MB  pss %5.1f MB  anon %5.1f MB  first frame %s ms | background %6s%%  load %s\n" \
+        "$label" "$n" "$ap" "$(ms_per_frame "$ap")" "$(awk -v p="$ap" -v f="$fps" -v m="$mhz" 'BEGIN { print p * 10 / f * m / 1000 }')" \
+        "$xp" "$cp" "$pw" "$mhz" "$(awk -v k="$rss" 'BEGIN{print k/1024}')" \
+        "$(awk -v k="$pss" 'BEGIN{print k/1024}')" "$(awk -v k="$anon" 'BEGIN{print k/1024}')" "$first" "$bg" "$ld"
+    LAST="$ap $xp $cp"
+    sleep 2 # let Xorg and cinnamon settle before the next run
+}
+
+case $mode in
+    baseline) run_baseline ;;
+    still) run_widget 0 ;;
+    spin) run_widget 1 ;;
+    ab)
+        bx=(); bc=(); wa=(); wx=(); wc=()
+        run_baseline; read -r x c <<<"$LAST"; bx+=("$x"); bc+=("$c")
+        for _ in $(seq 1 "$pairs"); do
+            run_widget "$ab_spin"; read -r a x c <<<"$LAST"; wa+=("$a"); wx+=("$x"); wc+=("$c")
+            run_baseline; read -r x c <<<"$LAST"; bx+=("$x"); bc+=("$c")
+        done
+        # each widget run is compared with the mean of the baselines just before and after it
+        awk -v bx="${bx[*]}" -v bc="${bc[*]}" -v wa="${wa[*]}" -v wx="${wx[*]}" -v wc="${wc[*]}" -v f="$fps" 'BEGIN {
+            n = split(wa, A, " "); split(wx, X, " "); split(wc, C, " "); split(bx, BX, " "); split(bc, BC, " ");
+            for (i = 1; i <= n; i++) {
+                dx = X[i] - (BX[i] + BX[i + 1]) / 2; dc = C[i] - (BC[i] + BC[i + 1]) / 2;
+                printf "pair %d: app %.2f + xorg %+.2f + cinnamon %+.2f = %.2f %% of one core (%.2f ms CPU/frame)\n",
+                    i, A[i], dx, dc, A[i] + dx + dc, (A[i] + dx + dc) * 10 / f;
+                sa += A[i]; sx += dx; sc += dc;
+            }
+            t = (sa + sx + sc) / n;
+            printf "MEAN  : app %.2f + xorg %+.2f + cinnamon %+.2f = %.2f %% of one core (%.2f ms CPU/frame)\n",
+                sa / n, sx / n, sc / n, t, t * 10 / f;
+        }'
+        ;;
+esac
