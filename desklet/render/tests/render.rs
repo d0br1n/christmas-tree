@@ -453,3 +453,25 @@ fn shapes_draw_inside_their_bounds_only() {
     r.draw(&mut eng, 7, None, &[]);
     assert!(diff(&before, r.pixels()).is_empty());
 }
+
+/// Drawing into lent memory gives the same pictures, and taking the buffer back keeps the picture.
+#[test]
+fn lent_output_draws_the_same() {
+    let (mut e1, mut e2) = (new_engine(), new_engine());
+    let (mut own, mut lent) = (renderer(), renderer());
+    own.draw(&mut e1, 0, None, &[]);
+    lent.draw(&mut e2, 0, None, &[]);
+    let mut mem = vec![0u32; (W * H) as usize];
+    // SAFETY: `mem` outlives the lending (reclaimed below) and is not touched while lent
+    unsafe { lent.lend_output(std::ptr::NonNull::new(mem.as_mut_ptr()).unwrap()) };
+    for fi in 1..20 {
+        own.draw(&mut e1, fi, None, &[]);
+        lent.draw(&mut e2, fi, None, &[]);
+        assert!(own.pixels() == lent.pixels(), "frame {fi}");
+    }
+    lent.reclaim_output();
+    assert!(mem.as_slice() == own.pixels(), "the lent memory holds the picture");
+    own.draw(&mut e1, 20, None, &[]);
+    lent.draw(&mut e2, 20, None, &[]);
+    assert!(own.pixels() == lent.pixels(), "after reclaim");
+}

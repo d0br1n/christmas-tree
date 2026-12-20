@@ -659,6 +659,33 @@ fn glow_cmp(a: &Glow, b: &Glow) -> std::cmp::Ordering {
 
 // ================================================================================================ renderer
 
+/// The picture's pixels: the renderer's own, or memory lent by the caller ([`Renderer::lend_output`]).
+struct OutBuf {
+    own: Vec<u32>,
+    lent: Option<(std::ptr::NonNull<u32>, usize)>,
+}
+
+impl std::ops::Deref for OutBuf {
+    type Target = [u32];
+    fn deref(&self) -> &[u32] {
+        match self.lent {
+            // SAFETY: `lend_output`'s contract: valid, aligned and ours alone while lent
+            Some((p, n)) => unsafe { std::slice::from_raw_parts(p.as_ptr(), n) },
+            None => &self.own,
+        }
+    }
+}
+
+impl std::ops::DerefMut for OutBuf {
+    fn deref_mut(&mut self) -> &mut [u32] {
+        match self.lent {
+            // SAFETY: as above; `&mut self` makes this the only reference the renderer hands out
+            Some((p, n)) => unsafe { std::slice::from_raw_parts_mut(p.as_ptr(), n) },
+            None => &mut self.own,
+        }
+    }
+}
+
 /// The software renderer. See the crate docs.
 pub struct Renderer {
     g: Geo,
@@ -671,7 +698,7 @@ pub struct Renderer {
     /// `base` + the static grid's glyphs
     stat: Vec<u32>,
     /// the picture
-    out: Vec<u32>,
+    out: OutBuf,
     /// What `base` / `stat` were last painted from (`pch` / `pfg` / `pbg`).
     pch: Vec<u16>,
     pfg: Vec<u32>,
@@ -715,7 +742,10 @@ impl Renderer {
             shape_scratch: shapes::Scratch::default(),
             base: vec![0xff00_0000; n],
             stat: vec![0xff00_0000; n],
-            out: vec![0xff00_0000; n],
+            out: OutBuf {
+                own: vec![0xff00_0000; n],
+                lent: None,
+            },
             pch: vec![0; cells],
             pfg: vec![0; cells],
             pbg: vec![-2; cells],
@@ -743,6 +773,34 @@ impl Renderer {
     /// The picture: premultiplied ARGB32 (all pixels opaque), `width` px per row, as Cairo's `FORMAT_ARGB32`.
     pub fn pixels(&self) -> &[u32] {
         &self.out
+    }
+
+    /// Draw into memory the caller provides (`width × height` pixels at `ptr`, e.g. a shared-memory image the display
+    /// reads) instead of the renderer's own buffer, which is freed. The current picture is copied there first.
+    ///
+    /// # Safety
+    /// `ptr` must be valid for reads and writes of `width × height` `u32`s and aligned for them, and nothing else may
+    /// write to that memory, or read it while [`Renderer::draw`] runs, until [`Renderer::reclaim_output`] is called or
+    /// the renderer is dropped.
+    pub unsafe fn lend_output(&mut self, ptr: std::ptr::NonNull<u32>) {
+        let n = (self.g.w * self.g.h) as usize;
+        // SAFETY: the caller guarantees `n` writable, aligned u32s that nothing else uses.
+        let dst = unsafe { std::slice::from_raw_parts_mut(ptr.as_ptr(), n) };
+        dst.copy_from_slice(&self.out);
+        self.out = OutBuf {
+            own: Vec::new(),
+            lent: Some((ptr, n)),
+        };
+    }
+
+    /// Go back to a buffer of the renderer's own (with a copy of the picture), e.g. before lent memory goes away.
+    pub fn reclaim_output(&mut self) {
+        if self.out.lent.is_some() {
+            self.out = OutBuf {
+                own: self.out.to_vec(),
+                lent: None,
+            };
+        }
     }
 
     /// Report the damage of every later [`Renderer::draw`] as one rectangle, the bounding box of the tiles that may
