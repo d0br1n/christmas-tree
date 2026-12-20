@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use engine::Engine;
 use gtk::gdk;
 use gtk::prelude::*;
-use render::Renderer;
+use render::{DamageMode, Renderer};
 
 use crate::xshm::Shm;
 
@@ -19,6 +19,12 @@ pub const WIN_W: u32 = 800;
 pub const WIN_H: u32 = 833;
 /// Radius of the rounded window corners.
 const CORNER_RADIUS: i32 = 10;
+/// The damage sent to the display each frame: one bounding box. Through MIT-SHM, still tree, AC (tools/measure.sh,
+/// 60 s, two interleaved runs each, total = app + Xorg + cinnamon extra): one box (~99.5 % of the window) 7.55 /
+/// 7.66 %, a box per 64 px band (14 rects, 95 %) 8.23 / 8.39 %, bands of 32 px merged across 64 px gaps (~60 rects,
+/// 72 %) 8.57 / 9.13 %, the raw tile runs (~630 rects, 28 %) 14.96 / 15.06 %: Xorg and the compositor pay per
+/// rectangle, not per pixel (snow and stars spread the damage over the whole window). Spinning, the same order.
+const DAMAGE_MODE: DamageMode = DamageMode::Bounds;
 /// Animation frame length.
 pub const FRAME_MS: u64 = 50;
 
@@ -168,8 +174,7 @@ impl DeskletWindow {
             armed: Rc::new(Cell::new(false)),
             shm: Rc::new(RefCell::new(None)),
         };
-        // one rectangle per frame: hundreds of small ones cost GTK, Xorg and the compositor far more (measured)
-        desklet.renderer.borrow_mut().set_bounds_only(true);
+        desklet.renderer.borrow_mut().set_damage_mode(damage_mode());
 
         {
             let renderer = desklet.renderer.clone();
@@ -192,24 +197,21 @@ impl DeskletWindow {
         {
             let (shm, renderer) = (desklet.shm.clone(), desklet.renderer.clone());
             desklet.window.connect_map_event(move |w, _| {
-                if shm.borrow().is_none() && std::env::var_os("XMAS_NO_SHM").is_none() {
-                    let made = w.window().and_then(|gw| Shm::new(&gw, WIN_W as usize, WIN_H as usize));
-                    if let Some(made) = made {
-                        // SAFETY: the segment holds WIN_W x WIN_H u32s and lives in `shm` until the unrealize
-                        // handler below takes the buffer back first; only the renderer writes to it, and the X
-                        // server reads it only inside `Shm::put` (which waits for it), between draws.
-                        unsafe { renderer.borrow_mut().lend_output(made.pixels()) };
-                        *shm.borrow_mut() = Some(made);
-                    }
-                }
+                attach_shm(w, &shm, &renderer);
                 glib::Propagation::Proceed
             });
             // the X window goes away: take the picture back and stop drawing to it (an X error on a dead window would
             // abort GDK)
             let (shm, renderer) = (desklet.shm.clone(), desklet.renderer.clone());
-            desklet.window.connect_unrealize(move |_| {
-                renderer.borrow_mut().reclaim_output();
-                shm.borrow_mut().take();
+            desklet.window.connect_unrealize(move |_| detach_shm(&shm, &renderer));
+            // the image is in device pixels: only at scale factor 1 (GTK's path scales)
+            let (shm, renderer) = (desklet.shm.clone(), desklet.renderer.clone());
+            desklet.window.connect_scale_factor_notify(move |w| {
+                detach_shm(&shm, &renderer);
+                if w.is_mapped() {
+                    attach_shm(w, &shm, &renderer);
+                }
+                w.queue_draw();
             });
         }
 
@@ -232,13 +234,19 @@ impl DeskletWindow {
             .renderer
             .borrow_mut()
             .draw(&mut self.engine.borrow_mut(), fi, None, &[]);
-        // the bounding box of what changed (`set_bounds_only`)
-        let mut shm = self.shm.borrow_mut();
-        for r in &damage.rects {
-            match shm.as_mut() {
-                Some(shm) => shm.put(r.x, r.y, r.w, r.h),
-                None => self.area.queue_draw_area(r.x, r.y, r.w, r.h),
+        let shown = match self.shm.borrow_mut().as_mut() {
+            Some(shm) => shm.put(&damage.rects),
+            None => {
+                for r in &damage.rects {
+                    self.area.queue_draw_area(r.x, r.y, r.w, r.h);
+                }
+                true
             }
+        };
+        if !shown {
+            // the X server refused the image: fall back to GTK's path for good
+            detach_shm(&self.shm, &self.renderer);
+            self.area.queue_draw();
         }
     }
 
@@ -272,6 +280,53 @@ impl DeskletWindow {
 /// Paint the renderer's picture (premultiplied ARGB32, stride = width: Cairo's native `ARGB32` layout) onto `cr`
 /// without copying it. Cairo only touches the clip GTK set up for the exposed region. Every pixel is opaque, so the
 /// surface is declared `RGB24` (same layout, alpha byte ignored): the opaque window then takes no alpha path.
+/// How the frames' damage is cut into rectangles for the display. `XMAS_DAMAGE=tiles|bounds|bands:H:G` overrides it
+/// (for measurements; see [`DamageMode`]).
+fn damage_mode() -> DamageMode {
+    let default = DAMAGE_MODE;
+    let Ok(v) = std::env::var("XMAS_DAMAGE") else {
+        return default;
+    };
+    match v.as_str() {
+        "tiles" => DamageMode::Tiles,
+        "bounds" => DamageMode::Bounds,
+        _ => v
+            .strip_prefix("bands:")
+            .and_then(|hg| hg.split_once(':'))
+            .and_then(|(h, g)| {
+                let gap = if g == "max" { Some(i32::MAX) } else { g.parse().ok() };
+                Some(DamageMode::Bands {
+                    height: h.parse().ok()?,
+                    gap: gap?,
+                })
+            })
+            .unwrap_or(default),
+    }
+}
+
+/// Draw the frames into a shared-memory image shown with MIT-SHM, if the window's display can take one (see
+/// [`Shm::new`]); otherwise frames keep going through GTK's redraw. `XMAS_NO_SHM=1` keeps GTK's path.
+fn attach_shm(w: &impl IsA<gtk::Widget>, shm: &RefCell<Option<Shm>>, renderer: &RefCell<Renderer>) {
+    if shm.borrow().is_some() || std::env::var_os("XMAS_NO_SHM").is_some() {
+        return;
+    }
+    if let Some(made) = w.window().and_then(|gw| Shm::new(&gw, WIN_W as usize, WIN_H as usize)) {
+        // SAFETY: the segment holds WIN_W x WIN_H u32s and lives in `shm` until `detach_shm` takes the buffer back
+        // first; only the renderer writes to it, and the X server reads it only inside `Shm::put` (which waits for
+        // it), between draws.
+        unsafe { renderer.borrow_mut().lend_output(made.pixels()) };
+        *shm.borrow_mut() = Some(made);
+    }
+}
+
+/// Take the picture back into the renderer's own buffer and drop the shared-memory image (if any).
+fn detach_shm(shm: &RefCell<Option<Shm>>, renderer: &RefCell<Renderer>) {
+    if shm.borrow().is_some() {
+        renderer.borrow_mut().reclaim_output();
+        shm.borrow_mut().take();
+    }
+}
+
 fn paint_pixels(renderer: &Renderer, cr: &cairo::Context) {
     let (w, h) = (renderer.width() as i32, renderer.height() as i32);
     let pixels = renderer.pixels();

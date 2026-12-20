@@ -3,8 +3,8 @@
 //! GTK's own path (queue a redraw, then paint the picture with Cairo in the draw handler) costs every frame: GTK's
 //! frame clock and layout pass, the CSS background fill, an offscreen pixmap the size of the redrawn area, Cairo's
 //! upload of the picture into it and a copy to the window. Here the renderer draws straight into a shared-memory
-//! image ([`render::Renderer::lend_output`]) and a frame is one `XShmPutImage` of the changed rectangle: Xorg copies
-//! it into the window's pixmap and the compositor gets the damage as usual. GTK still paints the window on exposes
+//! image ([`render::Renderer::lend_output`]) and a frame is one `XShmPutImage` per damage rectangle and one `XSync`:
+//! Xorg copies them into the window's pixmap and the compositor gets the damage as usual. GTK still paints the window on exposes
 //! (the draw handler stays).
 //!
 //! Only used on X11 with MIT-SHM on a local display, for a depth-24 window at scale factor 1; otherwise [`Shm::new`]
@@ -15,6 +15,7 @@ use std::ptr;
 
 use glib::translate::ToGlibPtr;
 use gtk::prelude::*;
+use render::Rect;
 
 #[repr(C)]
 struct XShmSegmentInfo {
@@ -102,6 +103,8 @@ unsafe extern "C" {
 
 /// A shared-memory image as big as the window, attached to the X server.
 pub struct Shm {
+    /// Keeps the GDK display, and with it the Xlib connection `dpy`, alive as long as the image; also used for
+    /// GDK's X error traps.
     display: gtk::gdk::Display,
     dpy: *mut c_void,
     xid: c_ulong,
@@ -114,7 +117,9 @@ pub struct Shm {
 
 impl Shm {
     /// Set up for the realized `window` (`w × h` px), or `None` when the display cannot take shared-memory images
-    /// of the renderer's layout (not X11, no MIT-SHM, a remote display, not a 24-bit `xRGB` little-endian visual).
+    /// of the renderer's layout: not X11, a scale factor, no MIT-SHM, not a 24-bit `xRGB` little-endian visual, or
+    /// an X server that cannot attach the segment. That last one covers remote displays: there is no explicit check,
+    /// the server on another host cannot attach our `0600` SysV segment and `XShmAttach` fails (trapped).
     pub fn new(window: &gtk::gdk::Window, w: usize, h: usize) -> Option<Shm> {
         let display = window.display();
         // the image is in device pixels: with a scale factor GTK's path (which scales) has to stay
@@ -204,37 +209,43 @@ impl Shm {
         std::ptr::NonNull::new(self.info.shmaddr.cast::<u32>()).expect("attached segment")
     }
 
-    /// Show rectangle `(x, y, w, h)` of the image in the window. Returns when the X server has read it, so the
-    /// image may be drawn into again.
-    pub fn put(&mut self, x: i32, y: i32, w: i32, h: i32) {
-        let (x0, y0) = (x.max(0), y.max(0));
-        let (x1, y1) = ((x + w).min(self.w as i32), (y + h).min(self.h as i32));
-        if x0 >= x1 || y0 >= y1 {
-            return;
-        }
-        // SAFETY: Xlib calls on the live connection with the GC and image made in `new`, clipped to the image.
+    /// Show `rects` of the image in the window: one `XShmPutImage` each, then one `XSync`, so this returns when the
+    /// X server has read them and the image may be drawn into again. `false` when the server reported an error (the
+    /// caller should stop using the image).
+    pub fn put(&mut self, rects: &[Rect]) -> bool {
+        let dsp: *mut gtk::gdk::ffi::GdkDisplay = self.display.to_glib_none().0;
+        // SAFETY: Xlib calls on the live connection with the GC and image made in `new`, clipped to the image;
+        // errors are trapped (GDK would abort on them), and the sync makes them arrive before the pop.
         unsafe {
-            XShmPutImage(
-                self.dpy,
-                self.xid,
-                self.gc,
-                self.image,
-                x0,
-                y0,
-                x0,
-                y0,
-                (x1 - x0) as c_uint,
-                (y1 - y0) as c_uint,
-                0,
-            );
+            gdk_x11_display_error_trap_push(dsp);
+            for r in rects {
+                let (x0, y0) = (r.x.max(0), r.y.max(0));
+                let (x1, y1) = ((r.x + r.w).min(self.w as i32), (r.y + r.h).min(self.h as i32));
+                if x0 >= x1 || y0 >= y1 {
+                    continue;
+                }
+                XShmPutImage(
+                    self.dpy,
+                    self.xid,
+                    self.gc,
+                    self.image,
+                    x0,
+                    y0,
+                    x0,
+                    y0,
+                    (x1 - x0) as c_uint,
+                    (y1 - y0) as c_uint,
+                    0,
+                );
+            }
             XSync(self.dpy, 0);
+            gdk_x11_display_error_trap_pop(dsp) == 0
         }
     }
 }
 
 impl Drop for Shm {
     fn drop(&mut self) {
-        let _ = &self.display;
         // SAFETY: undo `new` in reverse order on the same live connection; the image struct is freed without its
         // data (the shared segment), which is detached here.
         unsafe {
