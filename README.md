@@ -103,7 +103,6 @@ Tools (`tools/`):
   next to the browser prototype (see the comments in those files).
 - `dump_golden.js` and `make_golden_scenarios.js` produce the golden frames the Rust renderer is tested against.
 
-
 ## Layout
 - `xl/`    160x100 animated, interactive tree
   - `tree_xl.js`  engine + generator (pure function of settings + frame index, seeded RNG)
@@ -141,3 +140,7 @@ Default (Rare) average gaps: shooting star ~32 s, shower ~4.5 min, aurora ~10 mi
 - Real touch / phone testing, painted strands do not follow the tidy-to-wild slider,
   ornaments do not swing, rotation is about 12-15 fps while dragging in a headless browser.
 - Ornaments deep in the foliage now only show as faint glimpses from the side (the price of removing pop-in).
+
+## Licence
+MIT, see `LICENSE`. Bundled parts keep their own licences: the fonts in `desklet/render/fonts/` (JetBrains Mono under
+the OFL, DejaVu under its own licence) and code derived from ARM's optimized-routines (`desklet/engine/licenses/`).

@@ -5,3 +5,4 @@ scratch/
 .playwright-mcp/
 .superpowers/
 tools/compare/out/
+.claude/
