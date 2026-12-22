@@ -1,0 +1,13 @@
+[Icon Theme]
+Name=Hicolor
+Comment=The icons GTK needs that it does not carry itself
+Directories=16x16/actions,16x16@2/actions
+
+[16x16/actions]
+Size=16
+Type=Threshold
+
+[16x16@2/actions]
+Size=16
+Scale=2
+Type=Threshold

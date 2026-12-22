@@ -1,0 +1,76 @@
+name: GTK for this runner
+description: The GTK 3 to build against on Linux, Windows and both macOS architectures, pinned where it is downloaded.
+
+runs:
+  using: composite
+  steps:
+    - name: GTK (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -qy libgtk-3-dev xvfb xauth x11-utils xdotool dbus
+
+    - name: GTK (macOS arm64, Homebrew)
+      if: runner.os == 'macOS' && runner.arch == 'ARM64'
+      shell: bash
+      run: |
+        brew install gtk+3 pkgconf
+        # packaging rewrites the library paths to longer ones: leave room in the Mach-O header
+        echo "RUSTFLAGS=-C link-arg=-Wl,-headerpad_max_install_names" >>"$GITHUB_ENV"
+
+    # Homebrew has no Intel bottles for this stack any more (it starts building 32 formulae from source), so Intel
+    # takes the prebuilt Quartz GTK from conda-forge
+    - name: GTK (macOS x86_64, conda-forge)
+      if: runner.os == 'macOS' && runner.arch == 'X64'
+      shell: bash
+      env:
+        MICROMAMBA_VERSION: "2.10.0-1"
+        MICROMAMBA_SHA256: 0d6a447ffb45a422089b10da0ee284a975e3c511e8445d561ce527626c542324
+      run: |
+        mm="$RUNNER_TEMP/micromamba"
+        curl -sSfL --retry 3 -o "$mm" "https://github.com/mamba-org/micromamba-releases/releases/download/$MICROMAMBA_VERSION/micromamba-osx-64"
+        echo "$MICROMAMBA_SHA256  $mm" | shasum -a 256 -c -
+        chmod +x "$mm"
+        prefix="$RUNNER_TEMP/gtk"
+        # the whole environment is locked (URLs and checksums), so a build cannot drift; see the lock file's head
+        "$mm" create -y -q -r "$RUNNER_TEMP/mamba" -p "$prefix" -f "$GITHUB_WORKSPACE/packaging/macos/lock-osx-64.txt"
+        {
+          echo "PKG_CONFIG=$prefix/bin/pkg-config"
+          echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig:$prefix/share/pkgconfig"
+          # the libraries are @rpath ones
+          echo "RUSTFLAGS=-C link-arg=-Wl,-rpath,$prefix/lib -C link-arg=-Wl,-headerpad_max_install_names"
+        } >>"$GITHUB_ENV"
+
+    - name: GTK download cache (Windows)
+      if: runner.os == 'Windows'
+      id: gtk-cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: C:\gtk
+        key: gvsbuild-1539a6210b9b07790087c8075683d4d8d6911cfdee062663e8602e5e2d8f8e36
+
+    - name: GTK download (Windows)
+      if: runner.os == 'Windows' && steps.gtk-cache.outputs.cache-hit != 'true'
+      shell: pwsh
+      env:
+        GVSBUILD_VERSION: "2026.12.0"
+        GVSBUILD_SHA256: 1539a6210b9b07790087c8075683d4d8d6911cfdee062663e8602e5e2d8f8e36
+      run: |
+        $zip = "$env:RUNNER_TEMP\gtk3.zip"
+        $url = "https://github.com/wingtk/gvsbuild/releases/download/$env:GVSBUILD_VERSION/GTK3_Gvsbuild_$($env:GVSBUILD_VERSION)_x64.zip"
+        curl.exe -sSfL --retry 3 -o $zip $url
+        if ($LASTEXITCODE -ne 0) { throw "download failed" }
+        $sha = (Get-FileHash $zip -Algorithm SHA256).Hash
+        if ($sha -ne $env:GVSBUILD_SHA256) { throw "checksum mismatch: $sha" }
+        7z x $zip -oC:\gtk -y | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "unzip failed" }
+
+    - name: GTK environment (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        "C:\gtk\bin" | Out-File $env:GITHUB_PATH -Append
+        "PKG_CONFIG=C:\gtk\bin\pkg-config.exe" | Out-File $env:GITHUB_ENV -Append
+        "PKG_CONFIG_PATH=C:\gtk\lib\pkgconfig" | Out-File $env:GITHUB_ENV -Append
+        "LIB=C:\gtk\lib;$env:LIB" | Out-File $env:GITHUB_ENV -Append
