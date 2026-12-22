@@ -3,6 +3,9 @@
 //   uitool windows PID      "layer x y width height" of each on-screen window of the process
 //   uitool uncovered PID    "x y" of a point of its widget (the window below the normal level) that no window covers
 //   uitool front            the bundle identifier of the frontmost application, "-" without one
+//   uitool menu PID         "layer front|behind" of its smallest-level popup: a window under 400 points high; "behind"
+//                           when another process's ordinary window is over it
+//   uitool policy PID       the activation policy: 0 regular (has a Dock tile), 1 accessory, 2 prohibited
 //   uitool right|left X Y   click there (screen points, from the top left)
 //   uitool key CODE         press and release a virtual key
 //   uitool may-post         "true" when this process is allowed to post events
@@ -61,6 +64,15 @@ case "uncovered":
         }
     }
     exit(1)
+case "menu":
+    let pid = Int(args[2])!
+    let all = windows()
+    guard let i = all.firstIndex(where: { $0.pid == pid && $0.bounds.height < 400 }) else { exit(1) }
+    let over = all[..<i].contains { $0.pid != pid && $0.layer == 0 && $0.bounds.intersects(all[i].bounds) }
+    print(all[i].layer, over ? "behind" : "front")
+case "policy":
+    guard let app = NSRunningApplication(processIdentifier: pid_t(args[2])!) else { exit(1) }
+    print(app.activationPolicy.rawValue)
 case "front":
     print(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "-")
 case "right", "left":

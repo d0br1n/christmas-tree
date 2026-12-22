@@ -132,6 +132,12 @@ ui windows "$pid"
 [[ $(count) == 1 ]] || fail "expected one window"
 [[ $(ui windows "$pid") == "-1 "* ]] || fail "the widget is not just below the normal window level"
 shot widget
+policy=$(ui policy "$pid") || fail "no running application for the widget"
+echo "activation policy: $policy"
+[[ $policy == 1 ]] || fail "not an accessory application: it has a Dock tile"
+echo "Dock, show-recents: $(defaults read com.apple.dock show-recents 2>/dev/null || echo unset)"
+echo "Dock, recent applications:"
+defaults read com.apple.dock recent-apps 2>/dev/null | grep -E 'bundle-identifier|file-label' | sed 's/^ */  /' || echo "  none recorded"
 
 echo "=== first click while another application is frontmost"
 open -a Finder
@@ -149,6 +155,13 @@ menu_opens() {
     [[ $(count) -gt $before ]]
 }
 close_menu() { ui key 53; sleep 1; }
+# the open menu is over the other applications' windows, the widget stays under them
+menu_above() {
+    local menu
+    menu=$(ui menu "$pid") || fail "no menu window to look at"
+    echo "menu window (layer, against other applications): $menu"
+    [[ ${menu% *} -gt 0 && ${menu#* } == front ]] || fail "the menu is not above normal windows: $menu"
+}
 events=
 if [[ -z $point ]]; then
     echo "test: the widget is covered everywhere"
@@ -159,14 +172,20 @@ else
         cold=yes
         events=yes
         shot menu
+        menu_above
     else
         # control: the same click again with the application active (a left click makes it so)
         # shellcheck disable=SC2086
         ui left $point
         sleep 1
-        if menu_opens; then events=yes; fi
+        if menu_opens; then
+            events=yes
+            shot menu
+            menu_above
+        fi
     fi
     close_menu
+    [[ $(ui windows "$pid") == "-1 "* ]] || fail "the widget is not just below the normal level after its menu"
     if [[ -z $events ]]; then
         echo "test: no menu even with the application active: synthetic clicks do not reach it here"
     elif [[ $front != com.apple.finder ]]; then

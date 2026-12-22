@@ -330,7 +330,49 @@ pub fn add_fonts(fonts: &[(&str, &[u8])]) -> io::Result<()> {
     Ok(())
 }
 
-pub fn before_menu(_window: &gtk::ApplicationWindow) {}
+/// GTK makes the menu transient for the widget, which on quartz makes it a child window: that is stacked with its
+/// parent, below every normal window, whatever level it has itself. So once it is up it is taken off the widget again and
+/// put at the menus' level.
+pub fn before_menu(window: &gtk::ApplicationWindow) {
+    let window = window.clone();
+    // runs once `popup_at_pointer`, which follows this call, has shown the menu
+    glib::idle_add_local_once(move || {
+        let Some(gw) = window.window() else { return };
+        // SAFETY: messages to the NSWindow of a realized GDK window and to its child windows, on the main thread
+        unsafe {
+            let ns = gdk_quartz_window_get_nswindow(gw.to_glib_none().0);
+            if !ns.is_null() {
+                lift_children(ns);
+            }
+        }
+    });
+}
+
+/// `NSPopUpMenuWindowLevel`.
+const POPUP_MENU: isize = 101;
+
+/// # Safety
+/// `parent` is a live NSWindow, on the main thread.
+unsafe fn lift_children(parent: *mut AnyObject) {
+    // SAFETY: the caller's; `childWindows` is a copy (or nil), so removing from the window does not change it
+    unsafe {
+        let children: *mut AnyObject = msg_send![parent, childWindows];
+        if children.is_null() {
+            return;
+        }
+        let count: usize = msg_send![children, count];
+        for i in 0..count {
+            let child: *mut AnyObject = msg_send![children, objectAtIndex: i];
+            let level: isize = msg_send![child, level];
+            let _: () = msg_send![parent, removeChildWindow: child];
+            let _: () = msg_send![child, setLevel: POPUP_MENU];
+            let _: () = msg_send![child, orderFront: std::ptr::null_mut::<AnyObject>()];
+            if std::env::var_os("XMAS_TREE_TRACE").is_some() {
+                eprintln!("xmas-tree: trace: menu taken off the widget, its level was {level}");
+            }
+        }
+    }
+}
 
 fn launch_agent() -> io::Result<PathBuf> {
     let home = std::env::var_os("HOME").ok_or_else(|| io::Error::other("HOME is not set"))?;

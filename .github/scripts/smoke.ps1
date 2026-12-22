@@ -164,6 +164,30 @@ try {
         'z-order: still below an ordinary window after SetWindowPos(HWND_TOP)'
     }
 
+    # a menu opened on the tree next to another window that lies over it must be drawn over that window
+    Add-Type -AssemblyName System.Windows.Forms
+    $over = New-Object Windows.Forms.Form
+    $over.StartPosition = 'Manual'
+    $over.Location = New-Object Drawing.Point (($rect.Left + 90), ($rect.Top + 100))
+    $over.Size = New-Object Drawing.Size 300, 300
+    $over.Show()
+    [void][Win]::SetWindowPos($over.Handle, [IntPtr]::Zero, 0, 0, 0, 0, 0x13)
+    [Windows.Forms.Application]::DoEvents()
+    Start-Sleep 1
+    $px = $rect.Left + 110
+    $py = $rect.Top + 135
+    if ([Win]::At($px, $py) -ne $over.Handle) { Fail "the test window is not over the widget: $([Win]::Describe([Win]::At($px, $py)))" }
+    OpenMenu
+    [Windows.Forms.Application]::DoEvents()
+    $top = [Win]::At($px, $py)
+    "menu over another window: $([Win]::Describe($top))"
+    if ($top -eq $over.Handle -or $top -eq $hwnd) { Fail 'the menu is hidden behind the other window' }
+    [Win]::Key(0x1B)   # Esc
+    Start-Sleep 1
+    [Windows.Forms.Application]::DoEvents()
+    if ([Win]::At($px, $py) -ne $over.Handle) { Fail 'the widget came above the other window with its menu' }
+    $over.Close()
+
     $second = Start-Process $Bin -PassThru -RedirectStandardError "$tmp\err2" -RedirectStandardOutput "$tmp\out2"
     if (-not $second.WaitForExit(10000)) { $second.Kill(); Fail 'the second launch did not exit' }
     Start-Sleep 4
