@@ -41,6 +41,11 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"; ValueType: none; \
     ValueName: "xmas-tree"; Flags: deletevalue; Tasks: startup
 
+[UninstallDelete]
+; the copies of the fonts the app writes for itself (the save file, under %APPDATA%, stays)
+Type: filesandordirs; Name: "{localappdata}\xmas-tree\fonts"
+Type: dirifempty; Name: "{localappdata}\xmas-tree"
+
 [Run]
 Filename: "{app}\xmas-tree.exe"; Description: "Start Xmas Tree"; Flags: nowait postinstall skipifsilent
 
