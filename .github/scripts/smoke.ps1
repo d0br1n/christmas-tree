@@ -165,6 +165,9 @@ try {
     }
 
     # a menu opened on the tree next to another window that lies over it must be drawn over that window
+    # notepad is done with, and may lie where the next window goes
+    if (-not $other.HasExited) { $other.Kill(); [void]$other.WaitForExit(5000) }
+    Start-Sleep 1
     Add-Type -AssemblyName System.Windows.Forms
     $over = New-Object Windows.Forms.Form
     $over.StartPosition = 'Manual'
