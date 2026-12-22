@@ -6,6 +6,8 @@ A small animated Christmas tree that sits on your desktop.
 tests install each download on a clean machine, start it and open the decorator; they cannot tell how it behaves on a
 desktop. On Linux only Cinnamon has been used by a person; other desktops are untested.
 
+The Intel Mac build is untested on a real Mac: no one on the project has one.
+
 ## Which file
 
 | System | File |

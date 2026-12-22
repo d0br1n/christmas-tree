@@ -32,6 +32,8 @@ decisions: `docs/superpowers/specs/2026-12-18-cinnamon-desklet-design.md`.
   is saved and restored at login), **Move** (the next drag moves the window) and **Quit**.
 - Only one copy runs: starting `xmas-tree` again tells the running one to open the decorator, then exits (on macOS,
   opening the app again does the same).
+- On macOS the running tree has no Dock tile of its own, but the Dock lists it among its recent apps; that section can
+  be turned off in the Dock settings.
 - Everything (settings, ornaments, strands, the window position, spin on/off) is saved to
   `~/.config/xmas-tree/tree.json` (`$XDG_CONFIG_HOME/xmas-tree/tree.json` when that is set), about 1 s after each
   change and on quit. A file that cannot be read is renamed to `tree.json.bad` and the default tree is used.
