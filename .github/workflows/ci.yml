@@ -141,3 +141,22 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ../.github/scripts/smoke.ps1 -Bin target\release\xmas-tree.exe
+
+      # A look at the decorator where nobody has a machine to hand; Linux is checked by eye during development
+      - name: Screenshots of the decorator (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ../.github/scripts/shots.ps1 -Bin target\release\xmas-tree.exe -Out shots
+
+      - name: Screenshots of the decorator (macOS)
+        if: runner.os == 'macOS'
+        run: swift ../.github/scripts/shots.swift target/release/xmas-tree shots
+
+      - name: Keep the screenshots
+        if: always() && runner.os != 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: decorator-${{ matrix.name }}
+          path: desklet/shots
+          if-no-files-found: warn
+          retention-days: 14
