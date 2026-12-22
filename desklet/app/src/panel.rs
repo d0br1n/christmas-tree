@@ -7,6 +7,8 @@
 //! in the controls. The widgets Task 18's tree view needs (palette, bauble size, selection box, brush, turn speed) are
 //! in [`PanelHandles`].
 
+pub(crate) mod font;
+
 use std::cell::{Cell, RefCell};
 use std::f64::consts::{PI, TAU};
 use std::rc::Rc;

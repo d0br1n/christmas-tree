@@ -52,6 +52,7 @@ impl DecoratorWindow {
         window.set_title("Christmas tree \u{2014} decorate");
         window.set_role("xmas-tree-decorator");
         window.style_context().add_class(STYLE_CLASS);
+        crate::panel::font::register();
         let css = install_style();
 
         // the panel asks the view for its frame and to redraw; the view is made from the panel's widgets, just after
