@@ -1150,6 +1150,7 @@ impl Panel {
         let parent = self.widget.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok());
         let dialog = gtk::ColorChooserDialog::new(Some("Custom tinsel colour"), parent.as_ref());
         dialog.set_use_alpha(false);
+        dialog.set_icon_list(&crate::decorator::app_icons());
         dialog.set_modal(true);
         dialog.set_destroy_with_parent(true);
         if let Ok(c) = gdk::RGBA::parse(self.env.engine.borrow().state().tinsel_color.as_str()) {

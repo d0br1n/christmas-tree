@@ -27,6 +27,23 @@ const STAGE_PADDING: i32 = 8;
 /// The height at which the chest shows any drawer and the selected ornament's tag without scrolling.
 const CHEST_H: i32 = 880;
 
+/// The app's icon at the sizes a title bar, a task bar and a window switcher ask for.
+const ICONS: [&[u8]; 5] = [
+    include_bytes!("../../../packaging/icons/xmas-tree-16.png"),
+    include_bytes!("../../../packaging/icons/xmas-tree-24.png"),
+    include_bytes!("../../../packaging/icons/xmas-tree-32.png"),
+    include_bytes!("../../../packaging/icons/xmas-tree-48.png"),
+    include_bytes!("../../../packaging/icons/xmas-tree-64.png"),
+];
+
+/// The icon of the windows that have a title bar (the widget has none, and is left out of task bars).
+pub(crate) fn app_icons() -> Vec<gdk::gdk_pixbuf::Pixbuf> {
+    ICONS
+        .iter()
+        .filter_map(|png| gdk::gdk_pixbuf::Pixbuf::from_read(std::io::Cursor::new(*png)).ok())
+        .collect()
+}
+
 /// A `connect_closed` callback.
 type ClosedCallback = Box<dyn Fn(i64)>;
 
@@ -55,6 +72,7 @@ impl DecoratorWindow {
         let window = gtk::Window::new(gtk::WindowType::Toplevel);
         window.set_title("Christmas tree \u{2014} decorate");
         window.set_role("xmas-tree-decorator");
+        window.set_icon_list(&app_icons());
         crate::panel::font::register();
         let css = install_style();
 
@@ -286,6 +304,18 @@ mod tests {
 
     fn patch(engine: &Rc<RefCell<Engine>>, p: StatePatch) {
         engine.borrow_mut().set(p);
+    }
+
+    #[test]
+    fn the_decorator_has_the_apps_icon() {
+        on_gtk_thread(|| {
+            let sizes: Vec<i32> = app_icons().iter().map(|p| p.width()).collect();
+            assert_eq!(sizes, [16, 24, 32, 48, 64]);
+            let fx = Fixture::new("icon");
+            let d = DecoratorWindow::new(fx.engine.clone(), fx.saver.clone(), Rc::default());
+            assert_eq!(d.inner.window.icon_list().len(), ICONS.len());
+            d.close();
+        });
     }
 
     /// The panel's text follows the system's text size, and GTK takes the style sheet without a complaint.

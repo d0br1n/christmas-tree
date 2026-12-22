@@ -6,6 +6,13 @@ param([Parameter(Mandatory)][string]$Bin)
 $ErrorActionPreference = 'Stop'
 $Bin = (Resolve-Path $Bin).Path
 
+# the .exe carries an icon of its own (without one, GTK gives its windows its cube)
+Add-Type -Namespace Smoke -Name Shell -MemberDefinition '[DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    public static extern uint ExtractIconEx(string file, int index, IntPtr large, IntPtr small, uint count);'
+$icons = [Smoke.Shell]::ExtractIconEx($Bin, -1, [IntPtr]::Zero, [IntPtr]::Zero, 0)
+"icons in the .exe: $icons"
+if ($icons -lt 1) { throw 'smoke: FAIL: the .exe has no icon' }
+
 Add-Type @'
 using System;
 using System.Collections.Generic;
