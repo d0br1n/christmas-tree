@@ -66,7 +66,7 @@ pub struct Recipe {
 const RAISING: [&str; 2] = ["KWin", "Openbox"];
 /// Tiling window managers: a `Dock` there is a bar, stretched across the screen with its space reserved. Only i3 has
 /// been tried.
-const TILING: [&str; 8] = [
+const TILING: [&str; 9] = [
     "i3",
     "bspwm",
     "awesome",
@@ -74,6 +74,8 @@ const TILING: [&str; 8] = [
     "herbstluftwm",
     "xmonad",
     "Qtile",
+    // what Qtile calls itself by default, and some xmonad setups
+    "LG3D",
     "LeftWM",
 ];
 
@@ -129,6 +131,7 @@ pub fn setup_window(window: &gtk::ApplicationWindow) {
     let display = window.display().type_().name().to_string();
     if display.contains("Wayland") && layer::lib().is_some_and(|l| l.attach(window.upcast_ref())) {
         PLACEMENT.set(Placement::Layer);
+        follow_outputs(window);
         return;
     }
     let x11 = display.contains("X11");
@@ -171,6 +174,30 @@ thread_local! {
     static PLACED: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
 }
 
+/// A layer surface belongs to one output. When that is unplugged the compositor closes the surface (and older
+/// gtk-layer-shell then closes the window, which would end the app); show it again on an output that is left, and
+/// back where it was when the output returns.
+fn follow_outputs(window: &gtk::ApplicationWindow) {
+    window.connect_delete_event(|_, _| glib::Propagation::Stop);
+    let replace = {
+        let window = window.downgrade();
+        move |_: &gdk::Display, _: &gdk::Monitor| {
+            let window = window.clone();
+            // once GDK and the compositor are done with the change
+            glib::idle_add_local_once(move || {
+                if let Some(window) = window.upgrade() {
+                    window.hide();
+                    show_at(&window, PLACED.get());
+                    window.show();
+                }
+            });
+        }
+    };
+    let display = window.display();
+    display.connect_monitor_added(replace.clone());
+    display.connect_monitor_removed(replace);
+}
+
 /// Put the window at `(x, y)`.
 pub fn place(window: &gtk::ApplicationWindow, x: i32, y: i32) {
     PLACED.set((x, y));
@@ -178,6 +205,12 @@ pub fn place(window: &gtk::ApplicationWindow, x: i32, y: i32) {
         window.move_(x, y);
         return;
     }
+    show_at(window, (x, y));
+}
+
+/// Set a layer surface's output and margins for `(x, y)`, pulled onto an output that exists. What is remembered and
+/// saved stays `(x, y)`.
+fn show_at(window: &gtk::ApplicationWindow, (x, y): (i32, i32)) {
     let Some(lib) = layer::lib() else { return };
     let display = window.display();
     // the output holding the window's centre, else the one at its corner or the first
@@ -192,12 +225,15 @@ pub fn place(window: &gtk::ApplicationWindow, x: i32, y: i32) {
         .find(|m| holds(m, cx, cy))
         .or_else(|| monitors.iter().find(|m| holds(m, x, y)))
         .or_else(|| monitors.first());
-    let (mut left, mut top) = (x, y);
-    if let Some(m) = monitor {
-        lib.set_monitor(window.upcast_ref(), m);
-        left -= m.geometry().x();
-        top -= m.geometry().y();
+    let Some(monitor) = monitor else { return };
+    let g = monitor.geometry();
+    let (mut left, mut top) = (x - g.x(), y - g.y());
+    if !holds(monitor, cx, cy) && !holds(monitor, x, y) {
+        // its output is gone
+        left = left.clamp(0, (g.width() - window.default_width()).max(0));
+        top = top.clamp(0, (g.height() - window.default_height()).max(0));
     }
+    lib.set_monitor(window.upcast_ref(), monitor);
     lib.set_position(window.upcast_ref(), left, top);
 }
 
