@@ -181,6 +181,17 @@ pub fn brush_outline(profile: &BrushProfile, col: f64, row: f64) -> Vec<Sprite> 
     vec![snap_style(sprite)]
 }
 
+/// The pixels of the ghost that are mostly solid, counted from its top left corner.
+fn ghost_shape(ghost: &cairo::ImageSurface) -> Option<cairo::Region> {
+    use gtk::gdk::prelude::GdkSurfaceExt;
+    // GDK counts from the surface's origin, which the device offset has put where the pointer holds it
+    let (dx, dy) = ghost.device_offset();
+    ghost.set_device_offset(0.0, 0.0);
+    let shape = GdkSurfaceExt::create_region(&**ghost);
+    ghost.set_device_offset(dx, dy);
+    shape
+}
+
 /// What a press on the tree started.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Gesture {
@@ -683,8 +694,14 @@ impl TreeView {
     }
 
     fn set_drag_icon(&self, ctx: &gdk::DragContext) {
-        if let Some(s) = self.ghost() {
-            ctx.drag_set_icon_surface(&s);
+        let Some(s) = self.ghost() else { return };
+        ctx.drag_set_icon_surface(&s);
+        // without a compositor (plain Openbox, i3) a window has no see-through pixels, and the ghost would be in a box:
+        // cut its window to the ornament's shape
+        if self.area.screen().is_some_and(|s| !s.is_composited())
+            && let Some(w) = ctx.drag_window()
+        {
+            w.shape_combine_region(ghost_shape(&s).as_ref(), 0, 0);
         }
     }
 
@@ -1593,6 +1610,32 @@ mod tests {
             assert_eq!(fx.engine.borrow().ornaments().len(), n, "moved, not copied");
             assert!(h.view.snap.borrow().is_empty());
             assert_ne!(h.view.selected(), 0, "the moved ornament is selected");
+        });
+    }
+
+    /// Without a compositor the ghost's window is cut to the ornament's shape: solid where the pointer holds it, nothing
+    /// in the corners.
+    #[test]
+    fn the_ghost_has_the_ornaments_shape() {
+        on_gtk_thread(|| {
+            let fx = Fixture::new("tv-ghost");
+            let h = Harness::new(&fx);
+            for k in [0, 8, 10] {
+                h.view.begin_palette_drag(PALETTE[k].spec(2.2));
+                let ghost = h.view.ghost().expect("a ghost");
+                let (dx, dy) = ghost.device_offset();
+                let shape = ghost_shape(&ghost).expect("a shape");
+                let solid = |x, y| shape.contains_point(x, y);
+                let (gw, gh) = (ghost.width(), ghost.height());
+                let inside = (0..gh).flat_map(|y| (0..gw).map(move |x| (x, y)));
+                assert!(inside.filter(|&(x, y)| solid(x, y)).count() > 20, "{k}: it shows");
+                assert!((0..gh).all(|y| !solid(-1, y) && !solid(gw, y)), "{k}: in its window");
+                assert!(!shape.contains_point(0, 0), "{k}: nothing in the corner");
+                if k == 0 {
+                    assert!(shape.contains_point(-dx as i32, -dy as i32), "solid where it is held");
+                }
+                h.view.dnd_end();
+            }
         });
     }
 
