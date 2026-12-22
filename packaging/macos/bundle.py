@@ -250,10 +250,20 @@ def sha256(path):
     return h.hexdigest()
 
 
+GNU_MIRRORS = (
+    "https://ftpmirror.gnu.org/",
+    "https://mirrors.kernel.org/gnu/",
+    "https://mirrors.ocf.berkeley.edu/gnu/",
+    "https://ftp.fau.de/gnu/",
+)
+
+
 def mirrors(urls):
     out = list(urls)
     for u in urls:
-        out += [re.sub(r"^https?://ftp(mirror)?\.gnu\.org/(pub/)?(gnu/)?", "https://mirrors.kernel.org/gnu/", u)]
+        # ftp.gnu.org is often unreachable from the CI's Intel Macs; the checksum is what is trusted
+        for gnu in GNU_MIRRORS:
+            out += [re.sub(r"^https?://ftp(mirror)?\.gnu\.org/(pub/)?(gnu/)?", gnu, u)]
         out += [re.sub(r"^https?://(ftp\.gnome\.org/pub/(gnome|GNOME))/", "https://download.gnome.org/", u)]
     return list(dict.fromkeys(out))
 
