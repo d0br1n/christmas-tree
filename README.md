@@ -40,13 +40,13 @@ Nobody has tried these on real hardware yet, except Cinnamon on Linux Mint.
 | Cinnamon (X11) | Works | `Dock` window kept below. |
 | Xfce, MATE (X11) | Works | The same. |
 | GNOME on Xorg, Mutter | Works | The same. The desktop-icons extension did not run in the test, so it is untested there. |
-| KDE Plasma (X11), Openbox with pcmanfm (LXQt, LXDE) | Works | `Desktop` window, raised again when the desktop icons cover it (no polling). LXQt and LXDE as whole desktops were not tried. |
+| KDE Plasma (X11), Openbox with pcmanfm | Works | `Desktop` window, raised again when the desktop icons cover it (no polling). |
 | KDE Plasma (Wayland) | Works | layer-shell; needs `libgtk-layer-shell0`. *Move*: the tree jumps to its new place when you let go. |
-| sway, labwc | Works | The same. *Show Desktop* was not tested (sway has none). |
+| sway, labwc | Works | The same. *Show Desktop* was not tested (sway has none, labwc's did not react in the test). |
 | GNOME on Wayland | Works with limits | Through XWayland. With the desktop-icons extension (Ubuntu has it on) the widget gets **no clicks**: run `xmas-tree` again to open the decorator; *Move*, the menu and dragging to turn do not work then. |
-| Wayland compositor with layer-shell, but no `libgtk-layer-shell0` | Works with limits | Falls back to XWayland; on sway the tree then floats like an ordinary window, ignores its place and takes clicks unreliably. Install the library. |
+| Wayland compositor with layer-shell, but no `libgtk-layer-shell0` | Not supported | Falls back to XWayland; on sway the tree then floats like an ordinary window, ignores its saved place and *Move*, and takes clicks unreliably. Install the library. |
 | i3 and other tiling window managers (X11) | Not supported | The tree floats **above** the tiled windows, including the decorator. It reserves no space. Only i3 was tried. |
-| Weston, other Wayland compositors without layer-shell and XWayland | Not supported | An ordinary window. |
+| Weston, other Wayland compositors without layer-shell (except GNOME) | Not supported | An ordinary window. On Weston *Move* does nothing, and after trying it a click in the menu can hit another entry, including *Quit*. |
 
 Hyprland was not tested (it did not start in a container). The library is loaded when the program starts, so one binary
 runs with or without it: `sudo apt install libgtk-layer-shell0` (Fedora, Arch: `gtk-layer-shell`). Setting

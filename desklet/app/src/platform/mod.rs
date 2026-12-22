@@ -21,6 +21,9 @@ pub mod paths;
 
 #[cfg(any(windows, target_os = "macos", test))]
 mod lock;
+#[cfg(any(windows, target_os = "macos", test))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+mod plain_place;
 #[cfg(any(windows, target_os = "macos"))]
 mod second_launch;
 #[cfg(all(unix, any(target_os = "macos", test)))]
@@ -45,6 +48,8 @@ mod xshm;
 pub use linux::*;
 #[cfg(target_os = "macos")]
 pub use macos::*;
+#[cfg(any(windows, target_os = "macos"))]
+pub use plain_place::{MoveDrag, place, reported_position};
 #[cfg(windows)]
 pub use windows::*;
 
@@ -65,52 +70,5 @@ impl Direct {
     }
     pub fn put(&mut self, _: &[render::Rect]) -> bool {
         match *self {}
-    }
-}
-
-/// Put the window at `(x, y)`.
-#[cfg(any(windows, target_os = "macos"))]
-pub fn place(window: &gtk::ApplicationWindow, x: i32, y: i32) {
-    use gtk::prelude::*;
-    window.move_(x, y);
-}
-
-/// Where a configure event says the window is.
-#[cfg(any(windows, target_os = "macos"))]
-pub fn reported_position(event: &gtk::gdk::EventConfigure) -> Option<(i32, i32)> {
-    Some(event.position())
-}
-
-/// A drag that moves the window (*Move*): it follows the pointer.
-#[cfg(any(windows, target_os = "macos"))]
-#[derive(Clone, Copy)]
-pub struct MoveDrag {
-    grab: (f64, f64),
-    start: (i32, i32),
-}
-
-#[cfg(any(windows, target_os = "macos"))]
-impl MoveDrag {
-    pub fn begin(window: &gtk::ApplicationWindow, event: &gtk::gdk::EventButton) -> MoveDrag {
-        use gtk::prelude::*;
-        MoveDrag {
-            grab: event.root(),
-            start: window.position(),
-        }
-    }
-
-    /// `None`: the configure events report the position.
-    pub fn motion(&self, window: &gtk::ApplicationWindow, event: &gtk::gdk::EventMotion) -> Option<(i32, i32)> {
-        use gtk::prelude::*;
-        let (rx, ry) = event.root();
-        window.move_(
-            self.start.0 + (rx - self.grab.0).round() as i32,
-            self.start.1 + (ry - self.grab.1).round() as i32,
-        );
-        None
-    }
-
-    pub fn end(&self, _: &gtk::ApplicationWindow, _: &gtk::gdk::EventButton) -> Option<(i32, i32)> {
-        None
     }
 }
