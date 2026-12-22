@@ -14,6 +14,12 @@ $env:PYTHONUTF8 = '1'  # licence texts are not all in the Windows code page
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..' '..')).Path
 if (-not $Exe) { $Exe = Join-Path $root 'desklet' 'target' 'release' 'xmas-tree.exe' }
 $Exe = (Resolve-Path $Exe).Path
+# the icon is linked in by the release workflow: a program without one shows the blank default everywhere
+Add-Type -Namespace Xmas -Name Shell -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern uint ExtractIconExW(string file, int index, System.IntPtr[] large, System.IntPtr[] small, uint count);
+'@
+if ([Xmas.Shell]::ExtractIconExW($Exe, -1, $null, $null, 0) -lt 1) { throw "package: $Exe has no icon resource" }
 
 function Invoke-Native([string]$what, [scriptblock]$command) {
     & $command

@@ -168,7 +168,8 @@ unsafe extern "C" fn first_click(
         let seconds: f64 = msg_send![ns, timestamp];
         let e = &mut *(event as *mut gdk::ffi::GdkEventButton);
         e.type_ = gdk::ffi::GDK_BUTTON_PRESS;
-        e.window = glib::gobject_ffi::g_object_ref(window.cast()).cast();
+        // no reference taken here: `gdk_event_translate` takes one for every event it is told to queue
+        e.window = window;
         e.send_event = 0;
         e.time = (seconds * 1000.0) as u32;
         (e.x, e.y) = (x, y);
