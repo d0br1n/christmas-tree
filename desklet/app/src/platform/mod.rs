@@ -7,6 +7,8 @@
 //!   decorator) and `InstanceGuard::on_second_launch`.
 //! - `config_dir()`: where `tree.json` lives.
 //! - `setup_window(window)`: keep the widget below normal windows; called before it is shown.
+//! - `place(window, x, y)`, `reported_position(configure_event)` and `MoveDrag`: where the window is and moving it
+//!   (on Windows and macOS: below, plain GTK).
 //! - `Direct`: a way to put frames on screen without GTK's redraw (MIT-SHM on X11, nothing elsewhere).
 //! - `on_terminate(window, f)`: run `f` on a signal (Linux, macOS) or when the session ends (Windows). A macOS logout is
 //!   not hooked (not tried on a real Mac); the save 0.9 s after each change limits what it could lose.
@@ -22,15 +24,24 @@ pub mod paths;
 mod font_files;
 #[cfg(any(windows, target_os = "macos", test))]
 mod lock;
+#[cfg(any(windows, target_os = "macos", test))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+mod plain_place;
 #[cfg(any(windows, target_os = "macos"))]
 mod second_launch;
 #[cfg(all(unix, any(target_os = "macos", test)))]
 mod socket_instance;
 
 #[cfg(all(unix, not(target_os = "macos")))]
+mod layer;
+#[cfg(all(unix, not(target_os = "macos")))]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod raise;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod session;
 #[cfg(windows)]
 mod windows;
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -40,6 +51,8 @@ mod xshm;
 pub use linux::*;
 #[cfg(target_os = "macos")]
 pub use macos::*;
+#[cfg(any(windows, target_os = "macos"))]
+pub use plain_place::{MoveDrag, place, reported_position};
 #[cfg(windows)]
 pub use windows::*;
 
