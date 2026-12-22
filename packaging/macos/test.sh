@@ -172,6 +172,8 @@ else
     elif [[ $front != com.apple.finder ]]; then
         echo "test: Finder could not be made frontmost"
     elif [[ $cold == yes ]]; then
+        # the menu alone could also mean the app was active after all: the filter must have been what passed it on
+        grep -q "trace: press passed on" "$tmp/app.err" || fail "the menu opened, but not through the first-click filter"
         first_click=PASS
     else
         fail "the first right click on the widget, with Finder frontmost, opened no menu"
@@ -222,7 +224,11 @@ pid=
 
 echo "=== warnings"
 bad=$(cat "$tmp/app.err" "$tmp/second.err" | grep -v '^dyld' |
-    grep -E '(WARNING|CRITICAL|ERROR) \*\*|^\(xmas-tree:[0-9]+\)|^xmas-tree:|[Pp]ixbuf|gschema|GSettings|icon theme|Could not load' || true)
+    grep -E '(WARNING|CRITICAL|ERROR) \*\*|^\(xmas-tree:[0-9]+\)|^xmas-tree:|[Pp]ixbuf|gschema|GSettings|icon theme|Could not load' |
+    grep -v '^xmas-tree: trace:' || true)
+# Without an SVG loader (librsvg is not bundled) GTK warns once about its own check mark and draws the PNG it also
+# carries: that one warning, and its two lines, are expected.
+bad=$(grep -vE 'check-symbolic\.svg|pixbuf loaders or the mime database|^\(xmas-tree:[0-9]+\): Gtk-WARNING.*check-symbolic' <<<"$bad" || true)
 [[ -z $bad ]] || fail "warnings:
 $bad"
 echo none
