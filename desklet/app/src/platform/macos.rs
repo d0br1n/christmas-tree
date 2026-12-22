@@ -8,8 +8,9 @@ use glib::translate::ToGlibPtr;
 use gtk::gdk;
 use gtk::prelude::*;
 use objc2::encode::{Encode, Encoding};
-use objc2::runtime::{AnyObject, Bool};
-use objc2::{class, msg_send};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, Bool, ClassBuilder, Sel};
+use objc2::{class, msg_send, sel};
 
 use super::socket_instance::{self, Claim};
 use super::{APP_ID, autostart, font_files, lock, paths, second_launch};
@@ -55,8 +56,49 @@ pub const APP_FLAGS: gtk::gio::ApplicationFlags = gtk::gio::ApplicationFlags::NO
 pub struct InstanceGuard(#[allow(dead_code)] Option<std::fs::File>);
 
 impl InstanceGuard {
+    /// The lock was taken before GTK started.
+    pub fn confirm(&self, _: &gtk::Application) -> bool {
+        true
+    }
+
     pub fn on_second_launch(&self, f: Rc<dyn Fn()>) {
         second_launch::set(f);
+        handle_reopen();
+    }
+}
+
+/// Opening the running app again (Finder, Launchpad, the Dock) starts no second process: AppKit asks the application's
+/// delegate instead.
+unsafe extern "C-unwind" fn reopen(_: *mut AnyObject, _: Sel, _app: *mut AnyObject, _visible: Bool) -> Bool {
+    second_launch::post();
+    Bool::NO // nothing else for AppKit to do
+}
+
+/// Answer `applicationShouldHandleReopen:hasVisibleWindows:`. GTK sets an application delegate only when it registers
+/// with the session, which this app does not ask for, so the delegate is made here.
+fn handle_reopen() {
+    // SAFETY: messages to the shared application on the main thread; the method's signature is the selector's; the
+    // delegate is never released (NSApplication does not keep it alive)
+    unsafe {
+        let app = ns_app();
+        let there: *mut AnyObject = msg_send![app, delegate];
+        if !there.is_null() {
+            eprintln!("xmas-tree: opening the app again will not open the decorator: it has a delegate already");
+            return;
+        }
+        let Some(mut builder) = ClassBuilder::new(c"XmasTreeDelegate", class!(NSObject)) else {
+            return;
+        };
+        builder.add_method(
+            sel!(applicationShouldHandleReopen:hasVisibleWindows:),
+            reopen as unsafe extern "C-unwind" fn(_, _, _, _) -> _,
+        );
+        let class = builder.register();
+        let delegate: Option<Retained<AnyObject>> = msg_send![class, new];
+        if let Some(delegate) = delegate {
+            let _: () = msg_send![app, setDelegate: &*delegate];
+            std::mem::forget(delegate);
+        }
     }
 }
 
@@ -168,7 +210,8 @@ unsafe extern "C" fn first_click(
         let seconds: f64 = msg_send![ns, timestamp];
         let e = &mut *(event as *mut gdk::ffi::GdkEventButton);
         e.type_ = gdk::ffi::GDK_BUTTON_PRESS;
-        e.window = glib::gobject_ffi::g_object_ref(window.cast()).cast();
+        // no reference of our own: GDK takes one for a translated event (`done:` in `gdkevents-quartz.c`)
+        e.window = window;
         e.send_event = 0;
         e.time = (seconds * 1000.0) as u32;
         (e.x, e.y) = (x, y);

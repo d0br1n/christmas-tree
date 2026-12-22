@@ -107,4 +107,34 @@ code=0
 wait "$pid" || code=$?
 pid=
 [[ $code == 0 ]] || fail "exit status $code after SIGTERM"
+
+if [[ $os == Darwin && $bin != *.app/Contents/MacOS/* ]]; then
+    # Finder and Launchpad "open" an app that is already running: no second process, the running one is asked instead.
+    # That takes an app bundle, so the binary is put into a bare one.
+    app="$tmp/XmasSmoke.app"
+    mkdir -p "$app/Contents/MacOS"
+    cp "$bin" "$app/Contents/MacOS/xmas-tree"
+    cat >"$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+    <key>CFBundleExecutable</key><string>xmas-tree</string>
+    <key>CFBundleIdentifier</key><string>io.github.xmastree.Desklet.smoke</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+</dict></plist>
+PLIST
+    open --env XDG_CONFIG_HOME="$XDG_CONFIG_HOME" --env XMAS_INSTANCE=ci --env XMAS_TREE_TRACE=1 --stderr "$tmp/err" "$app"
+    for _ in $(seq 50); do pid=$(pgrep -f XmasSmoke.app/Contents/MacOS/xmas-tree || true); [[ -z $pid ]] || break; sleep 0.2; done
+    [[ -n $pid ]] || fail "the app bundle did not start"
+    sleep 8
+    [[ $(windows | grep -c .) == 1 ]] || fail "the app bundle: expected one window"
+    open "$app"
+    sleep 4
+    echo "windows after opening the running app again: $(windows)"
+    [[ $(windows | grep -c .) == 2 ]] || fail "opening the running app again did not open the decorator"
+    [[ $(pgrep -f XmasSmoke.app/Contents/MacOS/xmas-tree) == "$pid" ]] || fail "a second process was started"
+    kill -TERM "$pid"
+    for _ in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
+    pid=
+    echo "reopen: the decorator opened"
+fi
 echo "smoke: ok"

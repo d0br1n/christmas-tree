@@ -238,6 +238,9 @@ fn main() -> glib::ExitCode {
                 // a second launch is forwarded to the running instance as another `activate`
                 Some(app) => app.open_decorator(),
                 None => {
+                    if !instance.confirm(gtk_app) {
+                        return; // no window: the application ends
+                    }
                     let app = build(gtk_app);
                     // a logout or `kill` ends the app like *Quit*: with the last changes saved
                     let weak = Rc::downgrade(&app);

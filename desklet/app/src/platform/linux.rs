@@ -1,15 +1,17 @@
 //! Linux (and other X11 / Wayland Unixes).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::fs::File;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use glib::translate::ToGlibPtr;
 use gtk::gdk;
 use gtk::prelude::*;
 
-use super::{autostart, layer, paths, raise, session};
+use super::{autostart, layer, lock, paths, raise, second_launch, session, socket_instance, wm};
+use crate::persist::Rect;
 
 pub use super::xshm::Shm as Direct;
 
@@ -30,18 +32,58 @@ pub fn init_process() {
     }
 }
 
-/// GApplication on the session bus keeps one instance and forwards a second launch as another `activate`.
+/// GApplication on the session bus keeps one instance and forwards a second launch as another `activate`. The lock file
+/// covers what it cannot see: a copy started where there is no bus (see [`InstanceGuard::confirm`]).
 pub const APP_FLAGS: gtk::gio::ApplicationFlags = gtk::gio::ApplicationFlags::empty();
 
-/// Held by `main` while the app runs (GApplication does the work here).
-pub struct InstanceGuard;
-
-impl InstanceGuard {
-    pub fn on_second_launch(&self, _: Rc<dyn Fn()>) {}
+/// Held by `main` while the app runs.
+pub struct InstanceGuard {
+    name: String,
+    lock: RefCell<Option<File>>,
 }
 
-pub fn claim_instance(_id: &str) -> Option<InstanceGuard> {
-    Some(InstanceGuard)
+impl InstanceGuard {
+    /// Call once GApplication has made this the primary copy. `false`: another copy holds the lock, and has been told.
+    ///
+    /// Without a bus every copy is primary, and this is what tells them apart; such a copy also listens, so that a
+    /// second launch opens its decorator. A lock that cannot be taken at all does not stop the widget.
+    pub fn confirm(&self, app: &gtk::Application) -> bool {
+        match self.claim(&config_dir(), app.dbus_connection().is_some()) {
+            Ok(Some(file)) => *self.lock.borrow_mut() = Some(file),
+            Ok(None) => {
+                eprintln!("xmas-tree: it is already running");
+                return false;
+            }
+            Err(e) => eprintln!("xmas-tree: cannot lock: {e}"),
+        }
+        true
+    }
+
+    /// The lock in `dir`; `None` when another copy has it.
+    fn claim(&self, dir: &Path, bus: bool) -> io::Result<Option<File>> {
+        if !bus {
+            return socket_instance::claim(dir, &self.name, second_launch::post).map(|claim| match claim {
+                socket_instance::Claim::First(file) => Some(file),
+                socket_instance::Claim::Second => None,
+            });
+        }
+        let file = lock::try_lock(&dir.join(format!("{}.lock", self.name)))?;
+        if file.is_none() {
+            socket_instance::tell(dir, &self.name);
+        }
+        Ok(file)
+    }
+
+    pub fn on_second_launch(&self, f: Rc<dyn Fn()>) {
+        second_launch::set(f);
+    }
+}
+
+pub fn claim_instance(id: &str) -> Option<InstanceGuard> {
+    Some(InstanceGuard {
+        name: lock::instance_name(id),
+        lock: RefCell::new(None),
+    })
 }
 
 pub fn config_dir() -> PathBuf {
@@ -135,11 +177,25 @@ pub fn setup_window(window: &gtk::ApplicationWindow) {
         return;
     }
     let x11 = display.contains("X11");
-    let wm = WidgetExt::screen(window)
-        .filter(|_| x11)
-        .and_then(|s| window_manager(&s));
+    let screen = WidgetExt::screen(window).filter(|_| x11);
+    let wm = screen.as_ref().and_then(window_manager);
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-    let r = recipe(wm.as_deref(), &desktop);
+    apply(window, recipe(wm.as_deref(), &desktop), x11);
+    if let Some(screen) = screen {
+        let window = window.downgrade();
+        let of = screen.clone();
+        wm::watch(&screen, wm.is_some(), move |name| {
+            // also has GDK notice when this one goes away
+            window_manager(&of);
+            if let Some(window) = window.upgrade() {
+                reapply(&window, recipe(Some(name), &desktop));
+            }
+        });
+    }
+}
+
+fn apply(window: &gtk::ApplicationWindow, r: Recipe, x11: bool) {
+    CURRENT.set(Some(r));
     window.set_type_hint(r.type_hint);
     window.set_skip_taskbar_hint(r.skip_taskbar);
     window.set_skip_pager_hint(r.skip_pager);
@@ -147,12 +203,33 @@ pub fn setup_window(window: &gtk::ApplicationWindow) {
         window.stick();
     }
     window.set_keep_below(r.keep_below);
-    if r.type_hint == gdk::WindowTypeHint::Utility {
-        // a tiling window manager
-        PLACEMENT.set(Placement::Requested);
-    }
+    PLACEMENT.set(if r.type_hint == gdk::WindowTypeHint::Utility {
+        Placement::Requested // a tiling window manager
+    } else {
+        Placement::Window
+    });
     if r.raise_over_desktop && x11 {
         raise::watch(window.upcast_ref());
+    } else {
+        raise::unwatch();
+    }
+}
+
+/// A window manager that wants other hints has appeared: they take effect when the window is mapped again.
+fn reapply(window: &gtk::ApplicationWindow, r: Recipe) {
+    if CURRENT.get() == Some(r) {
+        return;
+    }
+    let shown = window.is_visible();
+    // where it was asked to be: a window manager may have moved what it took for a bar
+    let (x, y) = PLACED.get();
+    if shown {
+        window.hide();
+    }
+    apply(window, r, true);
+    place(window, x, y);
+    if shown {
+        window.show();
     }
 }
 
@@ -172,6 +249,10 @@ thread_local! {
     static PLACEMENT: Cell<Placement> = const { Cell::new(Placement::Window) };
     /// Where the window was last put (a layer surface: in the coordinates of the whole layout).
     static PLACED: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
+    /// Where a layer surface is shown: not `PLACED` when the output that was on is gone.
+    static SHOWN: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
+    /// The hints in force (none on a layer surface).
+    static CURRENT: Cell<Option<Recipe>> = const { Cell::new(None) };
 }
 
 /// A layer surface belongs to one output. When that is unplugged the compositor closes the surface (and older
@@ -210,31 +291,43 @@ pub fn place(window: &gtk::ApplicationWindow, x: i32, y: i32) {
 
 /// Set a layer surface's output and margins for `(x, y)`, pulled onto an output that exists. What is remembered and
 /// saved stays `(x, y)`.
-fn show_at(window: &gtk::ApplicationWindow, (x, y): (i32, i32)) {
+fn show_at(window: &gtk::ApplicationWindow, at: (i32, i32)) {
     let Some(lib) = layer::lib() else { return };
     let display = window.display();
-    // the output holding the window's centre, else the one at its corner or the first
-    let (cx, cy) = (x + window.default_width() / 2, y + window.default_height() / 2);
-    let holds = |m: &gdk::Monitor, x: i32, y: i32| {
-        let g = m.geometry();
-        x >= g.x() && x < g.x() + g.width() && y >= g.y() && y < g.y() + g.height()
-    };
     let monitors: Vec<_> = (0..display.n_monitors()).filter_map(|i| display.monitor(i)).collect();
-    let monitor = monitors
+    let rects: Vec<Rect> = monitors
         .iter()
-        .find(|m| holds(m, cx, cy))
-        .or_else(|| monitors.iter().find(|m| holds(m, x, y)))
-        .or_else(|| monitors.first());
-    let Some(monitor) = monitor else { return };
-    let g = monitor.geometry();
-    let (mut left, mut top) = (x - g.x(), y - g.y());
-    if !holds(monitor, cx, cy) && !holds(monitor, x, y) {
-        // its output is gone
-        left = left.clamp(0, (g.width() - window.default_width()).max(0));
-        top = top.clamp(0, (g.height() - window.default_height()).max(0));
-    }
-    lib.set_monitor(window.upcast_ref(), monitor);
+        .map(|m| {
+            let g = m.geometry();
+            Rect::new(g.x(), g.y(), g.width(), g.height())
+        })
+        .collect();
+    let size = (window.default_width(), window.default_height());
+    let Some((i, left, top)) = on_output(&rects, at, size) else {
+        return;
+    };
+    SHOWN.set((rects[i].x + left, rects[i].y + top));
+    lib.set_monitor(window.upcast_ref(), &monitors[i]);
     lib.set_position(window.upcast_ref(), left, top);
+}
+
+/// The output a `size` window at `at` is shown on, and its margins there: the output holding the window's centre, else
+/// the one at its corner; else the first, with the window pulled onto it.
+fn on_output(outputs: &[Rect], (x, y): (i32, i32), (w, h): (i32, i32)) -> Option<(usize, i32, i32)> {
+    let holds = |m: &Rect, x: i32, y: i32| x >= m.x && x < m.x + m.w && y >= m.y && y < m.y + m.h;
+    let at = outputs
+        .iter()
+        .position(|m| holds(m, x + w / 2, y + h / 2))
+        .or_else(|| outputs.iter().position(|m| holds(m, x, y)));
+    let i = at.unwrap_or(0);
+    let m = outputs.get(i)?;
+    let (mut left, mut top) = (x - m.x, y - m.y);
+    if at.is_none() {
+        // its output is gone
+        left = left.clamp(0, (m.w - w).max(0));
+        top = top.clamp(0, (m.h - h).max(0));
+    }
+    Some((i, left, top))
 }
 
 /// Where a configure event says the window is; `None` when it cannot tell.
@@ -257,7 +350,8 @@ impl MoveDrag {
         let (grab, start) = match PLACEMENT.get() {
             Placement::Window => (event.root(), window.position()),
             Placement::Requested => (event.root(), PLACED.get()),
-            Placement::Layer => (event.position(), PLACED.get()),
+            // from where it is seen: `PLACED` may be on an output that is gone
+            Placement::Layer => (event.position(), SHOWN.get()),
         };
         MoveDrag { grab, start }
     }
@@ -385,7 +479,16 @@ fn autostart_entry() -> PathBuf {
 }
 
 pub fn autostart_enabled() -> bool {
-    std::fs::read_to_string(autostart_entry()).is_ok_and(|t| autostart::desktop_entry_enabled(&t))
+    std::fs::read_to_string(autostart_entry()).is_ok_and(|t| entry_starts(&t))
+}
+
+/// The entry is switched on and its program is there. An `Exec` without a path is looked up by the session, so it counts.
+fn entry_starts(text: &str) -> bool {
+    autostart::desktop_entry_enabled(text)
+        && autostart::desktop_entry_target(text).is_none_or(|exe| {
+            let exe = Path::new(&exe);
+            !exe.is_absolute() || exe.is_file()
+        })
 }
 
 pub fn set_autostart(on: bool) -> io::Result<()> {
@@ -445,6 +548,39 @@ mod tests {
             assert_eq!(r.type_hint, WindowTypeHint::Desktop);
             assert!(r.raise_over_desktop && r.keep_below && r.stick && r.skip_taskbar && r.skip_pager);
         }
+    }
+
+    #[test]
+    fn a_layer_surface_whose_output_is_gone_is_shown_on_one_that_is_left() {
+        let one = Rect::new(0, 0, 1920, 1080);
+        let two = Rect::new(1920, 0, 1920, 1080);
+        let size = (800, 833);
+        assert_eq!(on_output(&[one, two], (2900, 100), size), Some((1, 980, 100)));
+        assert_eq!(on_output(&[one], (2900, 100), size), Some((0, 1120, 100)));
+        // partly off an output that has it: left where it is
+        assert_eq!(on_output(&[one], (1400, 100), size), Some((0, 1400, 100)));
+        assert_eq!(on_output(&[], (0, 0), size), None);
+    }
+
+    /// An AppImage that was moved, a program that was uninstalled: the menu must not say it starts.
+    #[test]
+    fn an_entry_whose_program_is_gone_is_off() {
+        let here = std::env::current_exe().unwrap();
+        assert!(entry_starts(&autostart::desktop_entry(here.to_str().unwrap())));
+        assert!(!entry_starts(&autostart::desktop_entry("/no/such/Xmas Tree.AppImage")));
+        assert!(entry_starts("[Desktop Entry]\nExec=xmas-tree\n"), "found on PATH");
+    }
+
+    #[test]
+    fn the_lock_keeps_out_a_second_copy_with_or_without_a_bus() {
+        let dir = std::env::temp_dir().join(format!("xt-claim-{}", std::process::id()));
+        let guard = claim_instance(super::super::APP_ID).unwrap();
+        for (first, second) in [(false, false), (false, true), (true, false), (true, true)] {
+            let held = guard.claim(&dir, first).unwrap();
+            assert!(held.is_some(), "{first} {second}");
+            assert!(guard.claim(&dir, second).unwrap().is_none(), "{first} {second}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

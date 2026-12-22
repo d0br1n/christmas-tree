@@ -15,29 +15,58 @@ use glib::translate::ToGlibPtr;
 use gtk::gdk;
 use gtk::prelude::*;
 
+use super::xroot;
+
 /// At most this many raises in [`BURST_WINDOW`], against another program that raises itself after every raise.
 const BURST: usize = 8;
 const BURST_WINDOW: Duration = Duration::from_secs(2);
+/// Raising stops after the limit has been hit this often without a pause of [`QUIET`].
+const HITS: u8 = 2;
+/// This long without the widget being covered forgets what happened before.
+const QUIET: Duration = Duration::from_secs(10);
+/// A retry is timed this much after the window's end, so that it is not early.
+const MARGIN: Duration = Duration::from_millis(50);
+
+/// What to do about a stacking order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Raise,
+    /// Look again after this long: the widget is covered, but the limit is used up.
+    Later(Duration),
+    Leave,
+}
 
 /// Decides when to raise. It cannot loop: an arrangement in which the widget is not covered asks for nothing (that is
-/// what a successful raise produces); an arrangement that is unchanged by a raise (the window manager refused) is not
-/// answered twice; and a program that fights back is given up on after [`BURST`] raises.
+/// what a successful raise produces), and an arrangement that is unchanged by a raise (the window manager refused) is
+/// not answered twice. At the limit of [`BURST`] raises a covering gets its raise when the window has passed (a user
+/// clicking fast); a program that fights on to the limit again is given up on, until it has left the widget alone for
+/// [`QUIET`].
 #[derive(Default)]
 pub struct Raiser {
     /// The stacking list the last raise answered, until an uncovered one is seen.
     answered: Option<Vec<c_ulong>>,
     recent: VecDeque<Instant>,
+    last_covered: Option<Instant>,
+    hits: u8,
+    /// A [`Verdict::Later`] is out until then.
+    held_until: Option<Instant>,
 }
 
 impl Raiser {
     /// `stacking` is bottom to top; `covered`: a foreign desktop window is above the widget.
-    pub fn should_raise(&mut self, stacking: &[c_ulong], covered: bool, now: Instant) -> bool {
+    pub fn should_raise(&mut self, stacking: &[c_ulong], covered: bool, now: Instant) -> Verdict {
         if !covered {
             self.answered = None;
-            return false;
+            return Verdict::Leave;
         }
-        if self.answered.as_deref() == Some(stacking) {
-            return false;
+        if self.last_covered.is_none_or(|t| now.duration_since(t) >= QUIET) {
+            self.recent.clear();
+            self.hits = 0;
+            self.held_until = None;
+        }
+        self.last_covered = Some(now);
+        if self.hits >= HITS || self.held_until.is_some_and(|t| now < t) || self.answered.as_deref() == Some(stacking) {
+            return Verdict::Leave;
         }
         while self
             .recent
@@ -46,12 +75,20 @@ impl Raiser {
         {
             self.recent.pop_front();
         }
-        if self.recent.len() >= BURST {
-            return false;
+        if let Some(&oldest) = self.recent.front()
+            && self.recent.len() >= BURST
+        {
+            self.hits += 1;
+            if self.hits >= HITS {
+                return Verdict::Leave;
+            }
+            let until = oldest + BURST_WINDOW;
+            self.held_until = Some(until);
+            return Verdict::Later(until.saturating_duration_since(now) + MARGIN);
         }
         self.recent.push_back(now);
         self.answered = Some(stacking.to_vec());
-        true
+        Verdict::Raise
     }
 }
 
@@ -118,6 +155,8 @@ struct Watch {
     stacking: c_ulong,
     window_type: c_ulong,
     desktop: c_ulong,
+    /// The window manager in charge is one that needs this; see [`unwatch`].
+    active: Cell<bool>,
     /// A check is queued; several property changes make one check.
     queued: Cell<bool>,
     raiser: RefCell<Raiser>,
@@ -176,8 +215,11 @@ impl Watch {
         }
     }
 
-    fn check(&self) {
+    fn check(self: &Rc<Self>) {
         self.queued.set(false);
+        if !self.active.get() {
+            return;
+        }
         let Some(gw) = self.window.window() else { return };
         let dsp: *mut gdk::ffi::GdkDisplay = self.display.to_glib_none().0;
         // SAFETY: a realized X11 window; the traps cover windows that vanish while they are asked about.
@@ -192,15 +234,22 @@ impl Watch {
             gdk_x11_display_error_trap_pop(dsp);
             (ours, stacking, covered)
         };
-        if self
+        let verdict = self
             .raiser
             .borrow_mut()
-            .should_raise(&stacking, covered, Instant::now())
-        {
-            if self.trace {
-                eprintln!("xmas-tree: raise 0x{ours:x} over the desktop window");
+            .should_raise(&stacking, covered, Instant::now());
+        match verdict {
+            Verdict::Raise => {
+                if self.trace {
+                    eprintln!("xmas-tree: raise 0x{ours:x} over the desktop window");
+                }
+                gw.raise();
             }
-            gw.raise();
+            Verdict::Later(wait) => {
+                let watch = self.clone();
+                glib::timeout_add_local_once(wait, move || watch.check());
+            }
+            Verdict::Leave => {}
         }
     }
 }
@@ -213,23 +262,37 @@ unsafe extern "C" fn filter(xevent: *mut c_void, _: *mut c_void, data: *mut c_vo
         let event = &*xevent.cast::<XPropertyEvent>();
         if event.kind == PROPERTY_NOTIFY {
             let watch = &*data.cast::<Rc<Watch>>();
-            if event.window == watch.root && event.atom == watch.stacking && !watch.queued.replace(true) {
-                let watch = watch.clone();
-                glib::idle_add_local_once(move || watch.check());
+            if watch.active.get() && event.window == watch.root && event.atom == watch.stacking {
+                queue(watch);
             }
         }
     }
     0 // GDK_FILTER_CONTINUE
 }
 
-/// Watch the stacking order for the rest of the run and keep `window` over the desktop windows. X11 only.
+thread_local! {
+    /// The one watch of the run: its filter is added once.
+    static WATCH: RefCell<Option<Rc<Watch>>> = const { RefCell::new(None) };
+}
+
+fn queue(watch: &Rc<Watch>) {
+    if !watch.queued.replace(true) {
+        let watch = watch.clone();
+        glib::idle_add_local_once(move || watch.check());
+    }
+}
+
+/// Watch the stacking order and keep `window` over the desktop windows, until [`unwatch`]. X11 only.
 pub fn watch(window: &gtk::Window) {
+    if let Some(watch) = WATCH.with(|w| w.borrow().clone()) {
+        watch.active.set(true);
+        queue(&watch);
+        return;
+    }
     let display = window.display();
     let Some(root) = WidgetExt::screen(window).and_then(|s| s.root_window()) else {
         return;
     };
-    // GDK selects these already; adding to its mask keeps whatever else it wants
-    root.set_events(root.events() | gdk::EventMask::PROPERTY_CHANGE_MASK);
     let dsp: *mut gdk::ffi::GdkDisplay = display.to_glib_none().0;
     // SAFETY: an X11 display (the caller's contract); the atom names are NUL terminated; the leaked `Watch` lives as
     // long as the filter, which is never removed.
@@ -244,11 +307,23 @@ pub fn watch(window: &gtk::Window) {
             stacking: atom(c"_NET_CLIENT_LIST_STACKING"),
             window_type: atom(c"_NET_WM_WINDOW_TYPE"),
             desktop: atom(c"_NET_WM_WINDOW_TYPE_DESKTOP"),
+            active: Cell::new(true),
             queued: Cell::new(false),
             raiser: RefCell::default(),
             trace: std::env::var_os("XMAS_TRACE_RAISE").is_some(),
         });
+        xroot::listen(dpy, watch.root, xroot::RAISE);
+        WATCH.with(|w| *w.borrow_mut() = Some(watch.clone()));
         gdk_window_add_filter(ptr::null_mut(), filter, Box::into_raw(Box::new(watch)).cast());
+    }
+}
+
+/// The window manager changed to one that does not need the raise.
+pub fn unwatch() {
+    if let Some(watch) = WATCH.with(|w| w.borrow().clone()) {
+        watch.active.set(false);
+        // SAFETY: the connection and root window the watch was made with
+        unsafe { xroot::unlisten(watch.dpy, watch.root, xroot::RAISE) };
     }
 }
 
@@ -266,13 +341,15 @@ mod tests {
         assert!(!covered(&[1, 3], 2, desktop), "not listed yet");
     }
 
+    use Verdict::{Later, Leave, Raise};
+
     #[test]
     fn every_covering_is_answered_once() {
         let mut r = Raiser::default();
         let t = Instant::now();
         for _ in 0..3 {
-            assert!(r.should_raise(&[2, 1], true, t), "the desktop was clicked");
-            assert!(!r.should_raise(&[1, 2], false, t), "what the raise produced");
+            assert_eq!(r.should_raise(&[2, 1], true, t), Raise, "the desktop was clicked");
+            assert_eq!(r.should_raise(&[1, 2], false, t), Leave, "what the raise produced");
         }
     }
 
@@ -280,21 +357,81 @@ mod tests {
     fn a_refused_raise_is_not_repeated() {
         let mut r = Raiser::default();
         let t = Instant::now();
-        assert!(r.should_raise(&[2, 1], true, t));
-        for _ in 0..100 {
-            assert!(!r.should_raise(&[2, 1], true, t + Duration::from_secs(60)));
+        assert_eq!(r.should_raise(&[2, 1], true, t), Raise);
+        for s in [1, 30, 60] {
+            assert_eq!(r.should_raise(&[2, 1], true, t + Duration::from_secs(s)), Leave);
         }
     }
 
+    /// The raiser as `Watch::check` drives it: every `step` the other program covers the widget again if it was raised
+    /// (and `covered` stays until a raise), and a `Later` is looked at when it is due. Returns the raises, whether the
+    /// widget ends covered, and whether a retry is still asked for.
+    fn drive(r: &mut Raiser, t: Instant, step: u64, fights: impl Fn(u64) -> bool, total: u64) -> (u32, bool, bool) {
+        let (mut raises, mut covered, mut due) = (0, false, None);
+        for ms in (0..total).step_by(10) {
+            let now = t + Duration::from_millis(ms);
+            let fought = ms % step == 0 && fights(ms) && !covered;
+            covered |= fought;
+            let timer = due.is_some_and(|d| now >= d);
+            if timer {
+                due = None;
+            }
+            if fought || (timer && covered) {
+                match r.should_raise(&[2, 1], covered, now) {
+                    Raise => {
+                        raises += 1;
+                        covered = false;
+                        r.should_raise(&[1, 2], false, now);
+                    }
+                    Later(wait) => {
+                        assert!(due.is_none(), "one retry at a time");
+                        due = Some(now + wait);
+                    }
+                    Leave => {}
+                }
+            }
+        }
+        (raises, covered, due.is_some())
+    }
+
     #[test]
-    fn a_program_that_fights_back_is_given_up_on() {
+    fn a_program_that_fights_back_is_given_up_on_for_good() {
         let mut r = Raiser::default();
         let t = Instant::now();
-        // each raise is undone at once, and the list differs every time
-        let raised = (0..100u32)
-            .filter(|&i| r.should_raise(&[2, 1, c_ulong::from(100 + i)], true, t))
-            .count();
-        assert_eq!(raised, BURST);
-        assert!(r.should_raise(&[2, 1], true, t + BURST_WINDOW), "later it works again");
+        let (raises, _, waiting) = drive(&mut r, t, 10, |_| true, 60_000);
+        assert_eq!(raises, 2 * BURST as u32);
+        assert!(!waiting, "no timer left");
+        // left alone for a while, a covering is answered again
+        let later = t + Duration::from_secs(60) + QUIET;
+        assert_eq!(r.should_raise(&[2, 1], true, later), Raise);
+    }
+
+    /// A program that re-raises on its own clock sends events for ever, and is still given up on.
+    #[test]
+    fn a_program_that_raises_itself_on_a_timer_is_given_up_on() {
+        let mut r = Raiser::default();
+        let t = Instant::now();
+        let (mut raises, mut covered_events) = (0, 0);
+        for i in 0..600u64 {
+            let now = t + Duration::from_millis(i * 100);
+            covered_events += 1;
+            if r.should_raise(&[2, 1], true, now) == Raise {
+                raises += 1;
+                r.should_raise(&[1, 2], false, now);
+            }
+        }
+        assert_eq!(covered_events, 600);
+        assert!(raises <= 2 * BURST, "{raises}");
+    }
+
+    /// One click more than the limit: it gets its raise when the window has passed, and nothing is left pending.
+    #[test]
+    fn a_covering_inside_the_limit_is_raised_after_the_window() {
+        let mut r = Raiser::default();
+        let t = Instant::now();
+        let clicks = |ms| ms < 200 * (BURST as u64 + 1);
+        let (raises, covered, waiting) = drive(&mut r, t, 200, clicks, 8_000);
+        assert_eq!(raises, BURST as u32 + 1);
+        assert!(!covered && !waiting);
     }
 }

@@ -66,6 +66,45 @@ pub fn desktop_exec(exe: &str) -> String {
     quoted
 }
 
+/// The program an entry's `Exec=` names, as [`desktop_exec`] (or `install.sh`, or a person) wrote it.
+pub fn desktop_entry_target(text: &str) -> Option<String> {
+    let value = text.lines().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        (key.trim() == "Exec").then(|| value.trim())
+    })?;
+    // first the escapes of any string value, then those of a quoted argument
+    let mut string = String::new();
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        match (c, c == '\\') {
+            (_, false) => string.push(c),
+            _ => match chars.next() {
+                Some('s') => string.push(' '),
+                Some('n') => string.push('\n'),
+                Some('t') => string.push('\t'),
+                Some('r') => string.push('\r'),
+                Some(other) => string.push(other),
+                None => {}
+            },
+        }
+    }
+    let program = match string.strip_prefix('"') {
+        Some(quoted) => {
+            let mut program = String::new();
+            let mut chars = quoted.chars();
+            loop {
+                match chars.next()? {
+                    '"' => break program,
+                    '\\' => program.push(chars.next()?),
+                    c => program.push(c),
+                }
+            }
+        }
+        None => string.split_whitespace().next()?.to_string(),
+    };
+    Some(program.replace("%%", "%"))
+}
+
 /// `~/.config/autostart/xmas-tree.desktop`: the same text `install.sh` writes.
 pub fn desktop_entry(exe: &str) -> String {
     format!(
@@ -200,6 +239,31 @@ mod tests {
         assert_eq!(desktop_exec("/a$b/x"), r#""/a\\$b/x""#);
         assert_eq!(desktop_exec(r#"/a"b/x"#), r#""/a\\"b/x""#);
         assert_eq!(desktop_exec(r"/a\b/x"), r#""/a\\\\b/x""#);
+    }
+
+    #[test]
+    fn the_entrys_program_is_read_back() {
+        for exe in [
+            "/usr/bin/xmas-tree",
+            "/a b/Xmas Tree.AppImage",
+            "/100%/x",
+            "/a$b/x",
+            r#"/a"b/x"#,
+            r"/a\b/x",
+            "/a`b\nc/x",
+        ] {
+            assert_eq!(
+                desktop_entry_target(&desktop_entry(exe)).as_deref(),
+                Some(exe),
+                "{exe:?}"
+            );
+        }
+        assert_eq!(
+            desktop_entry_target("Exec=xmas-tree --x\n").as_deref(),
+            Some("xmas-tree")
+        );
+        assert_eq!(desktop_entry_target("Exec=\"unterminated\n"), None);
+        assert_eq!(desktop_entry_target("Name=x\n"), None);
     }
 
     #[test]

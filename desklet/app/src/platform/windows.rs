@@ -37,6 +37,11 @@ pub const APP_FLAGS: gtk::gio::ApplicationFlags = gtk::gio::ApplicationFlags::NO
 pub struct InstanceGuard(#[allow(dead_code)] Option<std::fs::File>);
 
 impl InstanceGuard {
+    /// The lock was taken before GTK started.
+    pub fn confirm(&self, _: &gtk::Application) -> bool {
+        true
+    }
+
     pub fn on_second_launch(&self, f: Rc<dyn Fn()>) {
         second_launch::set(f);
     }

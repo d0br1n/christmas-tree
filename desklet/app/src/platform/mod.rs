@@ -4,7 +4,8 @@
 //!
 //! - `init_process()`: first thing in `main`, before any thread or GTK call.
 //! - `APP_FLAGS`, `claim_instance(id) -> Option<InstanceGuard>` (`None`: another copy runs and was told to open the
-//!   decorator) and `InstanceGuard::on_second_launch`.
+//!   decorator), `InstanceGuard::confirm(app)` once GApplication has made this the primary copy (`false`: the same) and
+//!   `InstanceGuard::on_second_launch`.
 //! - `config_dir()`: where `tree.json` lives.
 //! - `setup_window(window)`: keep the widget below normal windows; called before it is shown.
 //! - `place(window, x, y)`, `reported_position(configure_event)` and `MoveDrag`: where the window is and moving it
@@ -22,14 +23,12 @@ pub mod paths;
 
 #[cfg(any(windows, target_os = "macos", test))]
 mod font_files;
-#[cfg(any(windows, target_os = "macos", test))]
 mod lock;
 #[cfg(any(windows, target_os = "macos", test))]
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 mod plain_place;
-#[cfg(any(windows, target_os = "macos"))]
 mod second_launch;
-#[cfg(all(unix, any(target_os = "macos", test)))]
+#[cfg(unix)]
 mod socket_instance;
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -44,6 +43,10 @@ mod raise;
 mod session;
 #[cfg(windows)]
 mod windows;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod wm;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod xroot;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod xshm;
 
