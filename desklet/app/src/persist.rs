@@ -3,9 +3,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use engine::{Engine, EngineOptions, SaveFile};
@@ -17,6 +17,9 @@ use crate::platform;
 /// A change is written this long after the first one that is not saved yet (the brief: "debounced 1 s", and the
 /// constraints: "written <= 1 s after a change", so a little under a second).
 const DEBOUNCE: Duration = Duration::from_millis(900);
+/// A write that failed is tried again after this long, then twice as long each time, up to [`RETRY_MAX`].
+const RETRY_FIRST: Duration = Duration::from_secs(2);
+const RETRY_MAX: Duration = Duration::from_secs(60);
 /// Gap between the widget and the right edge of the primary monitor when it is placed for the first time.
 const FIRST_RUN_MARGIN: i32 = 24;
 
@@ -148,53 +151,104 @@ fn write_to(path: &Path, save: &SaveFile, prefs: AppPrefs) -> io::Result<()> {
     let mut tmp = OsString::from(path.as_os_str());
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, json)?;
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(json.as_bytes())?;
+    // on the disk before it takes the old file's place: a power cut must not leave an empty save
+    file.sync_all()?;
+    drop(file);
     std::fs::rename(&tmp, path)
 }
 
-/// Writes the save file after a change, at most once per [`DEBOUNCE`], and on demand (quit).
+/// Writes the save file after a change, at most once per [`DEBOUNCE`], and on demand (quit). A write that fails is
+/// tried again, less and less often; once everything is on disk no timer is left.
 pub struct Saver {
     path: PathBuf,
     engine: Rc<RefCell<Engine>>,
     prefs: Cell<AppPrefs>,
     /// A change is not on disk yet.
     dirty: Cell<bool>,
-    /// The debounce timer is running.
-    armed: Cell<bool>,
+    /// The pending write: the debounce, or a retry.
+    timer: RefCell<Option<glib::SourceId>>,
+    /// How many writes in a row have failed.
+    failures: Cell<u32>,
+    /// The pending timer is a retry, which a new change does not wait for.
+    retrying: Cell<bool>,
+    retry_first: Cell<Duration>,
+    me: Weak<Saver>,
 }
 
 impl Saver {
     pub fn new(path: PathBuf, engine: Rc<RefCell<Engine>>, prefs: AppPrefs) -> Rc<Saver> {
-        Rc::new(Saver {
+        Rc::new_cyclic(|me| Saver {
             path,
             engine,
             prefs: Cell::new(prefs),
             dirty: Cell::new(false),
-            armed: Cell::new(false),
+            timer: RefCell::new(None),
+            failures: Cell::new(0),
+            retrying: Cell::new(false),
+            retry_first: Cell::new(RETRY_FIRST),
+            me: me.clone(),
         })
     }
 
     /// Something changed: write the file within a second (many touches in that time make one write).
     pub fn touch(self: &Rc<Self>) {
         self.dirty.set(true);
-        if self.armed.replace(true) {
+        if self.timer.borrow().is_some() && !self.retrying.get() {
             return;
         }
+        // the debounce keeps the saver alive until it has written
         let me = self.clone();
-        glib::timeout_add_local_once(DEBOUNCE, move || {
-            me.armed.set(false);
-            me.flush();
-        });
+        self.arm(DEBOUNCE, false, move || Some(me));
     }
 
-    /// Write now if anything changed since the last write (on quit).
+    /// Replace the pending timer: after `delay`, write what `saver` still gives.
+    fn arm(&self, delay: Duration, retry: bool, saver: impl FnOnce() -> Option<Rc<Saver>> + 'static) {
+        self.disarm();
+        self.retrying.set(retry);
+        let id = glib::timeout_add_local_once(delay, move || {
+            if let Some(me) = saver() {
+                me.timer.borrow_mut().take(); // it has fired: there is nothing to remove
+                me.flush();
+            }
+        });
+        *self.timer.borrow_mut() = Some(id);
+    }
+
+    fn disarm(&self) {
+        if let Some(id) = self.timer.borrow_mut().take() {
+            id.remove();
+        }
+    }
+
+    /// Write now if anything changed since the last successful write (on quit).
     pub fn flush(&self) {
-        if !self.dirty.replace(false) {
+        if !self.dirty.get() {
             return;
         }
         let save = self.engine.borrow().save();
-        if let Err(e) = write_to(&self.path, &save, self.prefs.get()) {
-            eprintln!("xmas-tree: cannot save {}: {e}", self.path.display());
+        match write_to(&self.path, &save, self.prefs.get()) {
+            Ok(()) => {
+                self.dirty.set(false);
+                self.failures.set(0);
+                self.disarm();
+            }
+            Err(e) => {
+                let failures = self.failures.get();
+                self.failures.set(failures.saturating_add(1));
+                if failures == 0 {
+                    eprintln!("xmas-tree: cannot save {} (will try again): {e}", self.path.display());
+                }
+                let delay = self
+                    .retry_first
+                    .get()
+                    .saturating_mul(1 << failures.min(10))
+                    .min(RETRY_MAX);
+                // weak: a retry alone keeps nothing alive
+                let me = self.me.clone();
+                self.arm(delay, true, move || me.upgrade());
+            }
         }
     }
 
@@ -464,6 +518,69 @@ mod tests {
             // the same position again is no change
             saver.set_position(10, 20);
             assert!(!saver.dirty.get());
+        });
+    }
+
+    /// A write that fails keeps the change, and is tried again until it works; then no timer is left.
+    #[test]
+    fn a_failed_write_is_tried_again_until_it_works() {
+        crate::gtk_test::on_main_thread(|| {
+            let dir = TempDir::new("retry");
+            // a file where the directory should be: fails for root too
+            let blocked = dir.0.join("blocked");
+            std::fs::write(&blocked, "").unwrap();
+            let path = blocked.join("tree.json");
+            let saver = Saver::new(
+                path.clone(),
+                Rc::new(RefCell::new(default_engine())),
+                AppPrefs::default(),
+            );
+            saver.retry_first.set(Duration::from_millis(40));
+
+            saver.set_position(1, 2);
+            saver.flush();
+            assert!(saver.is_dirty(), "the change is not forgotten");
+            assert!(saver.timer.borrow().is_some(), "a retry waits");
+            crate::gtk_test::pump(Duration::from_millis(400));
+            let failures = saver.failures.get();
+            assert!(
+                (3..=5).contains(&failures),
+                "backing off: {failures} failures in 400 ms"
+            );
+
+            std::fs::remove_file(&blocked).unwrap();
+            let t0 = std::time::Instant::now();
+            while saver.is_dirty() && t0.elapsed() < Duration::from_secs(5) {
+                crate::gtk_test::pump(Duration::from_millis(20));
+            }
+            assert_eq!(load_from(&path).1.position(), Some((1, 2)));
+            assert!(saver.timer.borrow().is_none(), "nothing left to wake up for");
+            assert_eq!(saver.failures.get(), 0);
+        });
+    }
+
+    /// A change made while a retry waits is written after the debounce, not after the retry's long delay.
+    #[test]
+    fn a_change_does_not_wait_for_a_retry() {
+        crate::gtk_test::on_main_thread(|| {
+            let dir = TempDir::new("retry-touch");
+            let blocked = dir.0.join("blocked");
+            std::fs::write(&blocked, "").unwrap();
+            let path = blocked.join("tree.json");
+            let saver = Saver::new(
+                path.clone(),
+                Rc::new(RefCell::new(default_engine())),
+                AppPrefs::default(),
+            );
+            saver.retry_first.set(Duration::from_secs(60));
+            saver.set_position(1, 2);
+            saver.flush();
+            std::fs::remove_file(&blocked).unwrap();
+
+            saver.set_position(3, 4);
+            crate::gtk_test::pump(DEBOUNCE + Duration::from_millis(600));
+            assert!(!saver.is_dirty());
+            assert_eq!(load_from(&path).1.position(), Some((3, 4)));
         });
     }
 }
