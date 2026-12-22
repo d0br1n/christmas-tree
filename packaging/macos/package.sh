@@ -100,6 +100,9 @@ on the same release this download came from: https://github.com/d0br1n/christmas
 
 The libraries are ordinary dynamic libraries. You may replace any of them with a modified build of the same name and
 then sign the application again:  codesign --force --deep -s - "Xmas Tree.app"
+
+This software is based in part on the work of the Independent JPEG Group. Portions of this software are copyright
+(c) The FreeType Project (www.freetype.org). All rights reserved.
 EOF
 
 step "Info.plist"

@@ -42,7 +42,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupA
     ValueName: "xmas-tree"; Flags: deletevalue; Tasks: startup
 
 [UninstallDelete]
-; the copies of the fonts the app writes for itself (the save file, under %APPDATA%, stays)
+; the copies of its fonts the app writes for itself (the save file, under %APPDATA%, stays)
 Type: filesandordirs; Name: "{localappdata}\xmas-tree\fonts"
 Type: dirifempty; Name: "{localappdata}\xmas-tree"
 
@@ -59,7 +59,7 @@ begin
   Result := Pos(Lowercase(AddBackslash(ExpandConstant('{app}'))), Lowercase(Path)) = 1;
 end;
 
-{ The running processes whose program is under the install directory (never matched by image name alone). }
+{ The running copies of the installed program: by full path, so nothing else is ever ended. }
 function AppProcesses(var Ids: TArrayOfInteger): Integer;
 var
   Locator, Service, Found, Process: Variant;
@@ -73,7 +73,7 @@ begin
   begin
     Process := Found.ItemIndex(I);
     if not VarIsNull(Process.ExecutablePath) then
-      if UnderApp(Process.ExecutablePath) and (Result < GetArrayLength(Ids)) then
+      if (CompareText(Process.ExecutablePath, ExpandConstant('{app}\xmas-tree.exe')) = 0) and (Result < GetArrayLength(Ids)) then
       begin
         Ids[Result] := Process.ProcessId;
         Result := Result + 1;

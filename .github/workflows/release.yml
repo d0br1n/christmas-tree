@@ -260,5 +260,8 @@ jobs:
           (cd files && sha256sum -- * >SHA256SUMS)
           cat files/SHA256SUMS
           sed "s/@VERSION@/$version/g" packaging/release-notes.md >notes.md
-          gh release create "$TAG" files/* --repo "$REPO" --draft --verify-tag --title "xmas-tree $version" \
-              --notes-file notes.md
+          # v1.2.3-rc1 and the like must not become "Latest" when the draft is published
+          flags=()
+          [[ $TAG != *-* ]] || flags=(--prerelease)
+          gh release create "$TAG" files/* --repo "$REPO" --draft --verify-tag "${flags[@]}" \
+              --title "xmas-tree $version" --notes-file notes.md

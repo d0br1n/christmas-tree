@@ -62,6 +62,9 @@ download: https://github.com/d0br1n/christmas-tree/releases
 The symbolic icons are from the GNOME project's Adwaita icon theme (LGPL v3 or CC BY-SA 3.0), rendered to PNG.
 
 The vcruntime*.dll files are Microsoft's Visual C++ runtime, redistributed under the Visual Studio licence terms.
+
+This software is based in part on the work of the Independent JPEG Group. Portions of this software are copyright
+(c) The FreeType Project (www.freetype.org). All rights reserved.
 "@ | Set-Content (Join-Path $stage 'licenses' 'SOURCES.txt') -Encoding utf8
 
 $zip = Join-Path $dist "$name.zip"

@@ -43,3 +43,6 @@ xmas-tree is MIT licensed. The Windows, macOS and AppImage downloads also contai
 of them under the GNU LGPL; each download carries their licence texts. The exact corresponding source code, with the
 build recipes and patches, is attached to this release as the `xmas-tree-@VERSION@-sources-*.tar` files. You may replace
 any of the bundled libraries with your own build of it.
+
+This software is based in part on the work of the Independent JPEG Group. Portions of this software are copyright
+(c) The FreeType Project (www.freetype.org). All rights reserved.

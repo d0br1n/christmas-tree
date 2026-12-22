@@ -153,7 +153,9 @@ def main():
     (licences / "SOURCES.txt").write_text(
         f"""This AppImage bundles libraries from Ubuntu. bundled-libraries.tsv names each bundled file, the Ubuntu package
 and source package it comes from and their exact versions; <package>.copyright.txt has its licence, and
-common-licenses/ the full texts those files refer to. The files were stripped and had their library search path
+common-licenses/ the full texts those files refer to.
+This software is based in part on the work of the Independent JPEG Group. Portions of this software are copyright (c) The FreeType Project (www.freetype.org). All rights reserved.
+ The files were stripped and had their library search path
 changed while being bundled; nothing else was modified.
 
 The complete corresponding source of these libraries is in {tar_path.name}, attached to the same release as this
