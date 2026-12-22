@@ -1,0 +1,60 @@
+# The conda-forge GTK for the Apple silicon macOS build, fully pinned: every package by URL and SHA-256.
+# Used by .github/workflows with: micromamba create -y -p PREFIX -f packaging/macos/lock-osx-arm64.txt
+#
+# Regenerate (works on Linux too), then replace the URL lines below with the solution's "url#sha256:sha256":
+#   CONDA_OVERRIDE_OSX=11.0 micromamba create --dry-run --json -p /tmp/none --platform osx-arm64 --override-channels \
+#       -c conda-forge gtk3=3.24.52 pkg-config adwaita-icon-theme zlib expat libintl-devel
+# Solved 2026-12 with micromamba 2.10.0; CONDA_OVERRIDE_OSX=11.0 (the lowest macOS these builds accept).
+@EXPLICIT
+https://conda.anaconda.org/conda-forge/osx-arm64/libexpat-2.11.0-h367fcd6_0.conda#sha256:d65a925b2a1c9356d37ee9417ff6e03bf31b91dfb0c3dc519ca5948488b17305
+https://conda.anaconda.org/conda-forge/osx-arm64/liblzma-5.8.5-hd9a3630_0.conda#sha256:f56c8d1f6e7ec1bc37642a5c9d00f161320130f0f496d9a552d8b4d3a548d601
+https://conda.anaconda.org/conda-forge/osx-arm64/fribidi-1.0.18-hb001647_0.conda#sha256:0eb7cf0378cfd45c4729e2eedd896bc1fab01872d1ed204d6ea8bbf853a0138d
+https://conda.anaconda.org/conda-forge/osx-arm64/libzlib-1.3.2-hd9a3630_4.conda#sha256:0e4f1c06ab6a229b88e87ae0bb0359303cd6ee0d61e26bdeb93fd63e4c321d6e
+https://conda.anaconda.org/conda-forge/osx-arm64/libiconv-1.18-he4c29f2_3.conda#sha256:689a14968267f2f97c07112fca5636e7d756036b9aee969911267c20bd3eea1f
+https://conda.anaconda.org/conda-forge/osx-arm64/epoxy-1.5.10-hbfe8426_3.conda#sha256:8fcdb91673230f956d984280fb06d0c358b101815b290ba9f11aed17f3aa1c69
+https://conda.anaconda.org/conda-forge/osx-arm64/hicolor-icon-theme-0.17-h5ce3bf5_4.conda#sha256:0a84cd6899057d9947ed3e26a659744ba8cb1905495379442867e848b15f1a28
+https://conda.anaconda.org/conda-forge/osx-arm64/bzip2-1.0.8-h4e30115_10.conda#sha256:8ec22f0ba25cbfc2e64d70cf29459eccd7ffdf6436f6a6ff15bbfef799f7d4f6
+https://conda.anaconda.org/conda-forge/osx-arm64/libcxx-23.1.7-hc645fd0_0.conda#sha256:16f8f5fff8f2c67b46309dff79388bcb0967790dca51204cf4e862bad80e0964
+https://conda.anaconda.org/conda-forge/osx-arm64/libbrotlicommon-1.2.1-h1dcdb26_1.conda#sha256:21eb0f62d75c11e4d85b2502eae8978f6f5f918121ac114bb62fb23ed627fcfe
+https://conda.anaconda.org/conda-forge/osx-arm64/libdeflate-1.27-h62135d0_0.conda#sha256:96b9591cd389d24bc448c7f11fdf6f9bc5e373ebd3fa39f4d2e6c11b1764caae
+https://conda.anaconda.org/conda-forge/osx-arm64/libjpeg-turbo-3.2.2-h4c53d1a_2.conda#sha256:7a162b285b453cf97c8952ed60329e7a1524aedb647d89ca1730874676a975c6
+https://conda.anaconda.org/conda-forge/osx-arm64/libffi-3.7.0-h47dc5ef_1.conda#sha256:2783389a7b9dda04c62cc54c6bbeb03dd3cef24b3fc642715d02a3fa19464a9a
+https://conda.anaconda.org/conda-forge/osx-arm64/libwebp-base-1.6.0-h202fb40_1.conda#sha256:0ff54650d470c7e54cbeffdd53a8c063e055a7bcf784388c0385ce5c4741b0f4
+https://conda.anaconda.org/conda-forge/osx-arm64/icu-79.1-py311h7f96da7_0.conda#sha256:45c4961b3bdf4e95b9f37f69fe9531449789a3737dc4006b8e582747c6c2dc09
+https://conda.anaconda.org/conda-forge/osx-arm64/expat-2.11.0-h367fcd6_0.conda#sha256:1ba5321252dd616718ecf26496fed440d0308203fc3a8a252914507390fbd939
+https://conda.anaconda.org/conda-forge/osx-arm64/zstd-1.6.0-hc9dc16f_0.conda#sha256:b16003e36dbfc224fc06e0e789e70a8d17e97872d5b0f2dae9092d3a5394a875
+https://conda.anaconda.org/conda-forge/osx-arm64/libpng-1.6.59-hf5e6511_0.conda#sha256:4de4dc4cb7432c328c1eaf4f7cc9c6b48c073eab1e9c6723d4533e6d57e7d595
+https://conda.anaconda.org/conda-forge/osx-arm64/zlib-1.3.2-hd9a3630_4.conda#sha256:b52770095a722ff034d06faa941acbc96a2f9041ceeaa24a75e13d1298fe9e89
+https://conda.anaconda.org/conda-forge/osx-arm64/pkg-config-0.29.2-he0b766d_1013.conda#sha256:a9be4e8eddb816ab4e8fe1836ed140012cd2008ef3fa28fa21bd2c89db3455bb
+https://conda.anaconda.org/conda-forge/osx-arm64/libintl-1.0-hae62183_1.conda#sha256:50cd23514846dd057c5d3d4f38e29a7948909e51b3b53b99fe4b8a541971edb0
+https://conda.anaconda.org/conda-forge/osx-arm64/pcre2-10.49-he63d830_0.conda#sha256:f43b18fac9436fbd6c34e7d37cbf9db5c689beb90488d54326032ceb59e8905a
+https://conda.anaconda.org/conda-forge/osx-arm64/graphite2-1.3.15-h784d473_1.conda#sha256:471f34a187fdb4f2df33e26f2e471b16c239a5b277903f643d9c3a8c9a9f44ec
+https://conda.anaconda.org/conda-forge/osx-arm64/lerc-4.3.0-h0699d0c_0.conda#sha256:93b1189cf3e47b93fe613dc08213cf22b892650097e8df77519e50f9301e9f62
+https://conda.anaconda.org/conda-forge/osx-arm64/pixman-0.46.4-h784d473_3.conda#sha256:4779cd57231ce2e96fac643fcbdd4a6f51a57986264545445574e9c4acf526d3
+https://conda.anaconda.org/conda-forge/osx-arm64/libbrotlidec-1.2.1-h5295a6a_1.conda#sha256:52c76b52f9dabe3ef66f146f2abf5c9a42fc119b74885eae7fde269d5194baa6
+https://conda.anaconda.org/conda-forge/osx-arm64/libxml2-16-2.15.4-ha49afa4_2.conda#sha256:219599b29d580c3b1dcaa0d8003d82d4477d33b0dae80d8db82ffedc5d579c15
+https://conda.anaconda.org/conda-forge/osx-arm64/libintl-devel-1.0-hae62183_1.conda#sha256:81f7a37f274c81afe655f411cf349c07b163f0d84db7f581cd9ff123b0c92849
+https://conda.anaconda.org/conda-forge/osx-arm64/libglib-2.90.3-h082bad5_0.conda#sha256:cd212a4caa2e4abe511dd524dabde69ed73b0871f5934a631c5ae18c1cf9fb37
+https://conda.anaconda.org/conda-forge/osx-arm64/libtiff-4.7.2-h9c541d4_4.conda#sha256:9a4d62063cfec8834a794975c6c03e322fba69003ae2d64daf85cc219b7796cb
+https://conda.anaconda.org/conda-forge/osx-arm64/libfreetype6-2.15.0-h7b907f4_2.conda#sha256:3df4738ba7f25aedfe030263257ed16742209d5eec24c9c5db35f6809d0db458
+https://conda.anaconda.org/conda-forge/osx-arm64/atk-1.0-2.38.0-hff3d478_5.conda#sha256:ab73f93596749f17cff935247e9b34f31612d3f845eb47e5569c1a884c609190
+https://conda.anaconda.org/conda-forge/osx-arm64/glib-tools-2.90.3-h128b982_0.conda#sha256:55cc342db272215951bcf9a54658af0aaee955cc5d8d94b5147cdcaaa4650e20
+https://conda.anaconda.org/conda-forge/osx-arm64/gdk-pixbuf-2.44.8-hb301ebb_4.conda#sha256:62d266aa5fd9cf32f8353c018d4dcc68cf554bac85f8dee66339a10c834ad6ea
+https://conda.anaconda.org/conda-forge/osx-arm64/libfreetype-2.15.0-h5ce3bf5_2.conda#sha256:94f0a445bf0e9075f8a377f90e20fe7f8f727e2e3cb85651bbacb6c407e7fbe0
+https://conda.anaconda.org/conda-forge/osx-arm64/freetype-2.15.0-h4bfaf29_2.conda#sha256:46d6353ebc1e309362021af727029979df1e70eaad61d644fa9a52dd57a7d256
+https://conda.anaconda.org/conda-forge/osx-arm64/fontconfig-2.18.4-he47a414_0.conda#sha256:4c2f527e28e0e43d3963f4c702ec386cd29b7b3bbe9d48e9cf125ed0e4ebaf28
+https://conda.anaconda.org/conda-forge/noarch/font-ttf-inconsolata-3.000-hc364b38_1.conda#sha256:2faee344852c33bfd9a63126e0f4c971ab0286c1bbb86dac7544f3d42314e7cb
+https://conda.anaconda.org/conda-forge/noarch/font-ttf-source-code-pro-2.038-hc364b38_1.conda#sha256:2e7023a6d2ad62594ed51ae2d4a9b53efe5e13bce7cc36a219e9727930137f15
+https://conda.anaconda.org/conda-forge/noarch/font-ttf-dejavu-sans-mono-2.37-hc364b38_1.conda#sha256:91e85715172b02a6e6923c528a747b4b7753814adee579f833b23325e1052764
+https://conda.anaconda.org/conda-forge/noarch/font-ttf-ubuntu-0.83-hc364b38_5.conda#sha256:33cb97bfd0dbadf3070705a679e8efb82ab9c73cd9a8ddbf62156f76ec08b7f0
+https://conda.anaconda.org/conda-forge/noarch/fonts-conda-forge-1-hc364b38_1.conda#sha256:54eea8469786bc2291cc40bca5f46438d3e062a399e8f53f013b6a9f50e98333
+https://conda.anaconda.org/conda-forge/noarch/fonts-conda-ecosystem-1-hc364b38_1.conda#sha256:aa5f6319258060c80b5f2670ff204b1faf956a990bdf5fe8b1e7b1be49e928d6
+https://conda.anaconda.org/conda-forge/osx-arm64/cairo-1.18.6-h659d059_3.conda#sha256:bd5d272ea4134e0901a6a372ceb6abfe732961fd38ffc24eddab8a93121e81a5
+https://conda.anaconda.org/conda-forge/osx-arm64/libharfbuzz-15.2.0-h8b06bb6_1.conda#sha256:627ab132fdaaf885d89e92b50bc71249ad2c352980e5438a9d4d2760c6d05e5b
+https://conda.anaconda.org/conda-forge/osx-arm64/libpango-1.58.3-h81d24f2_1.conda#sha256:af6c429c7aaba35ce402be5b01dcfe21059908e7d40985c1d751c300c7430f64
+https://conda.anaconda.org/conda-forge/osx-arm64/libharfbuzz-devel-15.2.0-h8b06bb6_1.conda#sha256:bb1146f9d24ad36287c7d389ab5e825e16c8a7e29f3d3638a161c27c87ca7e34
+https://conda.anaconda.org/conda-forge/osx-arm64/libpango-devel-1.58.3-hc2b364f_1.conda#sha256:c5ddf4ad048a77a7b9ce3e40480621e328d76e959badb499f5da53cfcb05b240
+https://conda.anaconda.org/conda-forge/osx-arm64/pango-1.58.3-hd80215d_1.conda#sha256:692218a6a06d373743adc51f560f7fc16436c3bc84692417e3db99550dade69f
+https://conda.anaconda.org/conda-forge/osx-arm64/librsvg-2.62.4-hc8ac265_0.conda#sha256:3bd54de0136907782249a0d5797744ecac5bbd77026f5f2712dd62390c5c9f77
+https://conda.anaconda.org/conda-forge/osx-arm64/gtk3-3.24.52-h27750d9_3.conda#sha256:d182f997e3685f1c59d4e1cfd5e4367a1d98d0b37e8979e9c1df54512bb64726
+https://conda.anaconda.org/conda-forge/noarch/adwaita-icon-theme-51.0-unix_0.conda#sha256:def01b148aa54d4de29b7d4bf58d941c8699582201db14cf78c6c89fa1666434

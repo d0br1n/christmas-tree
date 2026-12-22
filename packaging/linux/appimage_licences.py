@@ -149,7 +149,6 @@ def main():
     listing = ["# bundled file\tUbuntu package\tversion\tsource package\tsource version"]
     listing += [f"{rel}\t" + "\t".join(packages[p]) for rel, p in rows]
     (licences / "bundled-libraries.tsv").write_text("\n".join(listing) + "\n")
-    version = tar_path.name.removesuffix("-sources-appimage.tar").removeprefix("xmas-tree-")
     (licences / "SOURCES.txt").write_text(
         f"""This AppImage bundles libraries from Ubuntu. bundled-libraries.tsv names each bundled file, the Ubuntu package
 and source package it comes from and their exact versions; <package>.copyright.txt has its licence, and
@@ -159,7 +158,7 @@ This software is based in part on the work of the Independent JPEG Group. Portio
 changed while being bundled; nothing else was modified.
 
 The complete corresponding source of these libraries is in {tar_path.name}, attached to the same release as this
-AppImage: https://github.com/d0br1n/christmas-tree/releases/tag/v{version}
+AppImage: https://github.com/d0br1n/christmas-tree/releases
 
 The AppImage runtime (type2-runtime-LICENSE.txt) is from https://github.com/AppImage/type2-runtime/tree/20251108
 """
