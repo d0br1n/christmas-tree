@@ -31,6 +31,19 @@ public static class Win {
         keybd_event(vk, 0, 0, UIntPtr.Zero);
         keybd_event(vk, 0, 2, UIntPtr.Zero);
     }
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int how);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
+    // the top-level window a click at (x, y) would reach
+    public static IntPtr At(int x, int y) { return GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), 2); }
+    public static string Describe(IntPtr h) {
+        var c = new System.Text.StringBuilder(128); var t = new System.Text.StringBuilder(128);
+        GetClassName(h, c, 128); GetWindowText(h, t, 128);
+        return c + " '" + t + "'";
+    }
     public static int Visible(uint pid) {
         int n = 0;
         EnumWindows((h, p) => {
@@ -97,6 +110,15 @@ try {
     # the right-click menu: it closes on a click elsewhere, and "Start at login" writes the Run key and takes it back
     $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
     function RunValue { (Get-ItemProperty $run -ErrorAction SilentlyContinue).'xmas-tree' }
+    # the widget is at the bottom: minimise whatever the runner has lying over the point we click
+    for ($i = 0; $i -lt 10; $i++) {
+        $at = [Win]::At($rect.Left + 60, $rect.Top + 120)
+        if ($at -eq $hwnd) { break }
+        "covering the widget, minimised: $([Win]::Describe($at))"
+        [void][Win]::ShowWindow($at, 6)
+        Start-Sleep 1
+    }
+    if ([Win]::At($rect.Left + 60, $rect.Top + 120) -ne $hwnd) { Fail 'the widget cannot be reached by a click' }
     function OpenMenu {
         [Win]::Click($rect.Left + 60, $rect.Top + 120, $true)
         Start-Sleep 1
