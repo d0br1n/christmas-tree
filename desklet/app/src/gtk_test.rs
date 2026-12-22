@@ -3,7 +3,8 @@
 //! anything that uses glib's default main context (the `Saver`'s debounce timer): one thread owns it.
 //!
 //! The tests build widgets and never show them, so nothing appears on the desktop. Without a display the GTK tests
-//! are skipped (with a note on stderr).
+//! are skipped (with a note on stderr), as they are where GTK cannot run
+//! off the main thread (macOS, see `platform::GTK_TESTS_RUN`).
 
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::mpsc::{self, Sender};
@@ -20,7 +21,7 @@ fn gtk_thread() -> &'static (Mutex<Sender<Job>>, bool) {
         std::thread::Builder::new()
             .name("gtk-tests".into())
             .spawn(move || {
-                let ok = gtk::init().is_ok();
+                let ok = crate::platform::GTK_TESTS_RUN && gtk::init().is_ok();
                 let _ = ready_tx.send(ok);
                 while let Ok(job) = rx.recv() {
                     job();
@@ -52,7 +53,7 @@ pub fn on_main_thread(f: impl FnOnce() + Send + 'static) {
 /// [`on_main_thread`] for a test that needs GTK: skipped (returning false) when there is no display.
 pub fn on_gtk_thread(f: impl FnOnce() + Send + 'static) -> bool {
     if !gtk_thread().1 {
-        eprintln!("skipped: GTK cannot be initialised (no display)");
+        eprintln!("skipped: GTK cannot be initialised (no display, or macOS)");
         return false;
     }
     on_main_thread(f);

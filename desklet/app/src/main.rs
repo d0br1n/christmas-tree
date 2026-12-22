@@ -1,11 +1,12 @@
 //! `xmas-tree`: the animated Christmas-tree desklet.
 //!
-//! The tree, its settings and the desklet's position are saved in `~/.config/xmas-tree/tree.json` (see `persist`).
+//! The tree, its settings and the desklet's position are saved in `tree.json` (`~/.config/xmas-tree/` on Linux; see
+//! `persist` and `platform`).
 //!
 //! Dev knobs: `XMAS_SPIN=1|0` forces the tree's `spin` on or off whatever the save file says (used to measure the cost
 //! of a turning tree; the next change saves it like any other, so point `XDG_CONFIG_HOME` at a scratch directory);
 //! `XMAS_STATS=1` prints the first paint time and a frame / paint count every second to stderr (read by
-//! `tools/measure.sh`); `XMAS_NO_SHM=1` sends frames through GTK's redraw instead of MIT-SHM (see `xshm`), and
+//! `tools/measure.sh`); `XMAS_NO_SHM=1` sends frames through GTK's redraw instead of MIT-SHM (see `platform`), and
 //! `XMAS_DAMAGE=tiles|bounds|bands:H:G` picks the damage rectangles sent each frame (see `render::DamageMode`), for
 //! A/B measurements. `XMAS_FPS_DIV=N` (N in 1..=8, default 1; anything else warns and gives 1) draws only every Nth
 //! frame and wakes up `20 / N` times a second: the frame index stays the wall clock's (`unix_ms / 50`), so the
@@ -15,15 +16,18 @@
 //! frame rates on screen. `XMAS_TREE_TRACE=1` prints one line when the first frame is drawn, with the milliseconds
 //! since `main` started.
 
+// no console window next to the widget
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod decorator;
 mod desklet;
 #[cfg(test)]
 mod gtk_test;
 mod panel;
 mod persist;
+mod platform;
 mod preview;
 mod tree_view;
-mod xshm;
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -35,8 +39,7 @@ use render::Renderer;
 use decorator::DecoratorWindow;
 use desklet::{DeskletWindow, Hooks, WIN_H, WIN_W};
 use persist::Saver;
-
-const APP_ID: &str = "io.github.xmastree.Desklet";
+use platform::APP_ID;
 
 /// The application id for the dev knob `XMAS_INSTANCE`: `APP_ID` alone, or `APP_ID.dev_<name>` for a name of 1 to 16
 /// of `[a-z0-9]`. A bad name gives the plain id and the warning to print.
@@ -52,14 +55,9 @@ fn app_id(instance: Option<&str>) -> (String, Option<String>) {
         ),
     }
 }
-/// POSIX signal numbers (glib's unix signal sources take the raw number).
-const SIGINT: i32 = 2;
-const SIGTERM: i32 = 15;
-
 /// What the whole app shares.
 struct App {
     gtk_app: gtk::Application,
-    #[allow(dead_code)] // kept alive here; the decorator and the menu reach it through their own clones
     desklet: DeskletWindow,
     saver: Rc<Saver>,
     /// The decorator window while it is open (emptied when it closes).
@@ -140,32 +138,20 @@ fn open_decorator_in(slot: &DecoratorSlot, ctx: &DecoratorCtx, raise: impl FnOnc
             if !ctx.engine.borrow().state().spin {
                 ctx.engine.borrow_mut().trim_memory();
             }
-            release_freed_memory();
+            platform::release_freed_memory();
         });
         window
     };
     open_or_raise(slot, make, raise);
 }
 
-/// Give the heap pages the decorator's buffers and widgets freed back to the system: glibc keeps them otherwise, and the
-/// desklet's memory budget is measured with the decorator closed.
-fn release_freed_memory() {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    {
-        unsafe extern "C" {
-            fn malloc_trim(pad: usize) -> i32;
-        }
-        // SAFETY: glibc's `malloc_trim` takes no pointers; it only returns free heap memory to the kernel.
-        unsafe {
-            malloc_trim(0);
-        }
-    }
-}
-
 impl App {
     /// Open the decorator, or bring the open one forward.
     fn open_decorator(&self) {
-        open_decorator_in(&self.decorator, &self.decorator_ctx, DecoratorWindow::present);
+        open_decorator_in(&self.decorator, &self.decorator_ctx, |w| {
+            platform::before_present();
+            w.present();
+        });
     }
 
     /// Save what has not been written yet and leave.
@@ -233,12 +219,16 @@ fn build(gtk_app: &gtk::Application) -> Rc<App> {
 
 fn main() -> glib::ExitCode {
     desklet::mark_launch();
+    platform::init_process();
     let instance = std::env::var("XMAS_INSTANCE").ok();
     let (id, warning) = app_id(instance.as_deref());
     if let Some(w) = warning {
         eprintln!("xmas-tree: {w}");
     }
-    let gtk_app = gtk::Application::new(Some(&id), gtk::gio::ApplicationFlags::empty());
+    let Some(instance) = platform::claim_instance(&id) else {
+        return glib::ExitCode::SUCCESS; // the running copy opens its decorator
+    };
+    let gtk_app = gtk::Application::new(Some(&id), platform::APP_FLAGS);
     let state: Rc<RefCell<Option<Rc<App>>>> = Rc::new(RefCell::new(None));
     {
         let state = state.clone();
@@ -250,15 +240,21 @@ fn main() -> glib::ExitCode {
                 None => {
                     let app = build(gtk_app);
                     // a logout or `kill` ends the app like *Quit*: with the last changes saved
-                    for sig in [SIGINT, SIGTERM] {
-                        let weak = Rc::downgrade(&app);
-                        glib::unix_signal_add_local(sig, move || {
+                    let weak = Rc::downgrade(&app);
+                    platform::on_terminate(
+                        app.desklet.window(),
+                        Rc::new(move || {
                             if let Some(app) = weak.upgrade() {
                                 app.quit();
                             }
-                            glib::ControlFlow::Break
-                        });
-                    }
+                        }),
+                    );
+                    let weak = Rc::downgrade(&app);
+                    instance.on_second_launch(Rc::new(move || {
+                        if let Some(app) = weak.upgrade() {
+                            app.open_decorator();
+                        }
+                    }));
                     *state.borrow_mut() = Some(app);
                 }
             }

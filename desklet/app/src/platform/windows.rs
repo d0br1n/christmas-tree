@@ -1,0 +1,262 @@
+//! Windows.
+
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::io;
+use std::path::PathBuf;
+use std::ptr;
+use std::rc::Rc;
+
+use glib::translate::ToGlibPtr;
+use gtk::gdk;
+use gtk::prelude::*;
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, FALSE, HWND, WAIT_OBJECT_0};
+use windows_sys::Win32::System::Registry::{
+    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, SetEvent, WaitForSingleObject,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    ASFW_ANY, AllowSetForegroundWindow, HWND_BOTTOM, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SetWindowPos, WINDOWPOS, WM_ENDSESSION, WM_WINDOWPOSCHANGING,
+};
+
+use super::{autostart, lock, paths, second_launch};
+
+/// GTK's GApplication would start a D-Bus daemon (`gdbus.exe`) for a bus nothing else uses: point it at no bus.
+pub fn init_process() {
+    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+        // SAFETY: called first in `main`, before any other thread exists
+        unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "disabled:") };
+    }
+}
+
+/// Uniqueness is the lock file's job here.
+pub const APP_FLAGS: gtk::gio::ApplicationFlags = gtk::gio::ApplicationFlags::NON_UNIQUE;
+
+/// Holds the instance lock while the app runs.
+pub struct InstanceGuard(#[allow(dead_code)] Option<std::fs::File>);
+
+impl InstanceGuard {
+    pub fn on_second_launch(&self, f: Rc<dyn Fn()>) {
+        second_launch::set(f);
+    }
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+/// One copy per user: the lock file. A second launch sets a named event the first one waits on.
+pub fn claim_instance(id: &str) -> Option<InstanceGuard> {
+    let name = lock::instance_name(id);
+    let event = wide(&format!("Local\\xmas-tree-{name}"));
+    let file = match lock::try_lock(&config_dir().join(format!("{name}.lock"))) {
+        Ok(Some(file)) => Some(file),
+        Ok(None) => {
+            // SAFETY: a NUL-terminated name; the handle is only used here and the process exits right after
+            unsafe {
+                let handle = OpenEventW(EVENT_MODIFY_STATE, FALSE, event.as_ptr());
+                if !handle.is_null() {
+                    // this process was just launched by the user: let the first one raise its window
+                    AllowSetForegroundWindow(ASFW_ANY);
+                    SetEvent(handle);
+                }
+            }
+            return None;
+        }
+        Err(e) => {
+            eprintln!("xmas-tree: cannot lock: {e}");
+            return Some(InstanceGuard(None));
+        }
+    };
+    // SAFETY: an auto-reset, unsignalled event with a NUL-terminated name; the handle lives as long as the process
+    let handle = unsafe { CreateEventW(ptr::null(), FALSE, FALSE, event.as_ptr()) };
+    if !handle.is_null() {
+        let handle = handle as usize;
+        std::thread::spawn(move || {
+            // SAFETY: the handle is never closed
+            while unsafe { WaitForSingleObject(handle as *mut c_void, INFINITE) } == WAIT_OBJECT_0 {
+                second_launch::post();
+            }
+        });
+    }
+    Some(InstanceGuard(file))
+}
+
+pub fn config_dir() -> PathBuf {
+    paths::config_dir(paths::Os::Windows, |name| std::env::var_os(name))
+}
+
+// libgdk-3 (already linked through gtk)
+unsafe extern "C" {
+    fn gdk_win32_window_get_impl_hwnd(window: *mut gdk::ffi::GdkWindow) -> HWND;
+}
+
+thread_local!(static SESSION_END: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) });
+
+/// Sees the widget window's messages before GDK does.
+unsafe extern "C" fn filter(
+    xevent: *mut gdk::ffi::GdkXEvent,
+    _event: *mut gdk::ffi::GdkEvent,
+    _data: glib::ffi::gpointer,
+) -> gdk::ffi::GdkFilterReturn {
+    // SAFETY: on Windows GDK passes the `MSG` being handled; for WM_WINDOWPOSCHANGING its lParam is the `WINDOWPOS`
+    // the system reads back after the window procedure returns.
+    unsafe {
+        let msg = &*(xevent as *const MSG);
+        match msg.message {
+            // whatever wants to move the window in the z-order (a click, Alt-Tab): it goes to the bottom
+            WM_WINDOWPOSCHANGING => {
+                let pos = &mut *(msg.lParam as *mut WINDOWPOS);
+                if pos.flags & SWP_NOZORDER == 0 {
+                    pos.hwndInsertAfter = HWND_BOTTOM;
+                }
+            }
+            WM_ENDSESSION if msg.wParam != 0 => {
+                if let Some(f) = SESSION_END.with(|s| s.borrow().clone()) {
+                    f();
+                }
+            }
+            _ => {}
+        }
+    }
+    gdk::ffi::GDK_FILTER_CONTINUE
+}
+
+/// A tool window (no taskbar button, not in Alt-Tab) that never takes the focus and stays at the bottom.
+pub fn setup_window(window: &gtk::ApplicationWindow) {
+    window.set_type_hint(gdk::WindowTypeHint::Utility);
+    window.set_skip_taskbar_hint(true);
+    window.set_skip_pager_hint(true);
+    window.set_accept_focus(false);
+    window.set_focus_on_map(false);
+    window.set_keep_below(true);
+    window.connect_realize(|w| {
+        if let Some(gw) = w.window() {
+            // SAFETY: a realized window on the GTK thread; the filter takes no data and lives for the program
+            unsafe { gdk::ffi::gdk_window_add_filter(gw.to_glib_none().0, Some(filter), ptr::null_mut()) };
+        }
+    });
+    window.connect_map(|w| {
+        if let Some(gw) = w.window() {
+            // SAFETY: the HWND of a mapped GDK window on this thread
+            unsafe {
+                let hwnd = gdk_win32_window_get_impl_hwnd(gw.to_glib_none().0);
+                SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+    });
+}
+
+/// A logoff or shutdown (WM_ENDSESSION to the widget window) runs `f`. Windows has no SIGTERM.
+pub fn on_terminate(_window: &gtk::ApplicationWindow, f: Rc<dyn Fn()>) {
+    SESSION_END.with(|s| *s.borrow_mut() = Some(f));
+}
+
+pub fn before_present() {}
+
+pub fn release_freed_memory() {}
+
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const APPROVED_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+const VALUE: &str = "xmas-tree";
+
+/// The value's bytes under `HKCU\key`, if it is there with the asked type.
+fn reg_read(key: &str, value: &str, kind: u32) -> Option<Vec<u8>> {
+    let (key, value) = (wide(key), wide(value));
+    let mut data = vec![0u8; 2048];
+    let mut len = data.len() as u32;
+    // SAFETY: NUL-terminated names and a buffer of `len` bytes
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            kind,
+            ptr::null_mut(),
+            data.as_mut_ptr().cast(),
+            &mut len,
+        )
+    };
+    (status == ERROR_SUCCESS).then(|| {
+        data.truncate(len as usize);
+        data
+    })
+}
+
+fn reg_write_string(key: &str, value: &str, text: &str) -> io::Result<()> {
+    let (key, value, text) = (wide(key), wide(value), wide(text));
+    // SAFETY: NUL-terminated strings; the size is the data's in bytes, with its NUL
+    let status = unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            REG_SZ,
+            text.as_ptr().cast(),
+            (text.len() * 2) as u32,
+        )
+    };
+    match status {
+        ERROR_SUCCESS => Ok(()),
+        e => Err(io::Error::from_raw_os_error(e as i32)),
+    }
+}
+
+/// Delete a value; one that is not there is fine.
+fn reg_delete(key: &str, value: &str) -> io::Result<()> {
+    let (key, value) = (wide(key), wide(value));
+    // SAFETY: NUL-terminated names
+    match unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr()) } {
+        ERROR_SUCCESS | ERROR_FILE_NOT_FOUND => Ok(()),
+        e => Err(io::Error::from_raw_os_error(e as i32)),
+    }
+}
+
+pub fn autostart_enabled() -> bool {
+    reg_read(RUN_KEY, VALUE, RRF_RT_REG_SZ).is_some()
+        && !reg_read(APPROVED_KEY, VALUE, RRF_RT_REG_BINARY).is_some_and(|b| autostart::startup_disabled(&b))
+}
+
+pub fn set_autostart(on: bool) -> io::Result<()> {
+    if on {
+        reg_write_string(RUN_KEY, VALUE, &autostart::run_command(&autostart::exe_path()?))?;
+        // a "disabled" mark left by Task Manager would keep it off
+        reg_delete(APPROVED_KEY, VALUE)
+    } else {
+        reg_delete(RUN_KEY, VALUE)
+    }
+}
+
+#[cfg(test)]
+pub const GTK_TESTS_RUN: bool = true;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Under a scratch key, not the Run key.
+    #[test]
+    fn registry_values_round_trip() {
+        let key = format!(r"Software\xmas-tree-test-{}", std::process::id());
+        assert_eq!(reg_read(&key, "v", RRF_RT_REG_SZ), None);
+        reg_write_string(&key, "v", r#""C:\a b\x.exe""#).unwrap();
+        let bytes = reg_read(&key, "v", RRF_RT_REG_SZ).expect("written");
+        let units: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        assert_eq!(
+            String::from_utf16_lossy(&units).trim_end_matches('\0'),
+            r#""C:\a b\x.exe""#
+        );
+        reg_delete(&key, "v").unwrap();
+        assert_eq!(reg_read(&key, "v", RRF_RT_REG_SZ), None);
+        reg_delete(&key, "v").unwrap();
+        let wide_key = wide(&key);
+        // SAFETY: deletes the empty scratch key made above
+        unsafe { windows_sys::Win32::System::Registry::RegDeleteKeyW(HKEY_CURRENT_USER, wide_key.as_ptr()) };
+    }
+}
