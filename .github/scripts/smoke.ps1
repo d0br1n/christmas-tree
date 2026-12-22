@@ -28,6 +28,7 @@ public static class Win {
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
     [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
     public static void Click(int x, int y, bool right) {
@@ -173,8 +174,11 @@ try {
     $over.StartPosition = 'Manual'
     $over.Location = New-Object Drawing.Point (($rect.Left + 90), ($rect.Top + 100))
     $over.Size = New-Object Drawing.Size 300, 300
+    "foreground before the test window: $([Win]::Describe([Win]::GetForegroundWindow()))"
     $over.Show()
-    [void][Win]::SetWindowPos($over.Handle, [IntPtr]::Zero, 0, 0, 0, 0, 0x13)
+    # in and out of the topmost band: HWND_TOP does not lift a background process's window over the foreground one
+    [void][Win]::SetWindowPos($over.Handle, [IntPtr](-1), 0, 0, 0, 0, 0x13)
+    [void][Win]::SetWindowPos($over.Handle, [IntPtr](-2), 0, 0, 0, 0, 0x13)
     [Windows.Forms.Application]::DoEvents()
     Start-Sleep 1
     $px = $rect.Left + 110
