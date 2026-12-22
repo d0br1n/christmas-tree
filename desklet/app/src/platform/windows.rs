@@ -18,7 +18,8 @@ use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, Wa
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetShellWindow,
     GetWindowRect, HWND_BOTTOM, IsIconic, IsWindow, IsWindowVisible, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SetForegroundWindow, SetWindowPos, WINDOWPOS, WM_ENDSESSION, WM_WINDOWPOSCHANGING, WindowFromPoint,
+    SWP_NOZORDER, SetForegroundWindow, SetWindowPos, WINDOWPOS, WM_ENDSESSION, WM_MOUSEACTIVATE, WM_WINDOWPOSCHANGING,
+    WindowFromPoint,
 };
 
 use super::{autostart, font_files, lock, paths, second_launch};
@@ -120,6 +121,8 @@ unsafe extern "C" fn filter(
                     pos.hwndInsertAfter = HWND_BOTTOM;
                 }
             }
+            // a click on the widget activates it: this is the last moment to see who had the foreground
+            WM_MOUSEACTIVATE => remember_foreground(msg.hwnd),
             WM_ENDSESSION if msg.wParam != 0 => {
                 if let Some(f) = SESSION_END.with(|s| s.borrow().clone()) {
                     f();
@@ -171,8 +174,17 @@ fn hwnd_of(window: &impl IsA<gtk::Widget>) -> Option<HWND> {
         .map(|gw| unsafe { gdk_win32_window_get_impl_hwnd(gw.to_glib_none().0) })
 }
 
+/// Note the foreground window, unless the widget has it already.
+fn remember_foreground(widget: HWND) {
+    // SAFETY: a plain call
+    let front = unsafe { GetForegroundWindow() };
+    if front != widget && !front.is_null() {
+        BEFORE_MENU.set(front);
+    }
+}
+
 thread_local! {
-    /// Who had the foreground when the widget took it for its menu.
+    /// Who had the foreground before the widget took it, by the click on it or for its menu.
     static BEFORE_MENU: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
 }
 
@@ -182,14 +194,9 @@ thread_local! {
 /// the menu closes: a window another program opens would otherwise go under the tree.
 pub fn before_menu(window: &gtk::ApplicationWindow, menu: &gtk::Menu) {
     let Some(widget) = hwnd_of(window) else { return };
-    // SAFETY: plain calls; a window that is gone only makes them fail
-    unsafe {
-        let front = GetForegroundWindow();
-        if front != widget {
-            BEFORE_MENU.set(front);
-        }
-        SetForegroundWindow(widget);
-    }
+    remember_foreground(widget); // a menu that no click opened
+    // SAFETY: a plain call
+    unsafe { SetForegroundWindow(widget) };
     menu.connect_deactivate(move |menu| {
         let clicked = clicked_outside(menu);
         // after the chosen item has done its work: *Decorate…* brings the decorator to the front
@@ -237,6 +244,10 @@ fn give_foreground_back(widget: HWND, clicked: Option<HWND>) {
             .filter(usable)
             .or_else(|| Some(BEFORE_MENU.get()).filter(usable))
             .unwrap_or_else(|| GetShellWindow());
+        if std::env::var_os("XMAS_TREE_TRACE").is_some() {
+            let before = BEFORE_MENU.get();
+            eprintln!("xmas-tree: trace: menu closed: clicked {clicked:?}, before {before:?}, foreground to {to:?}");
+        }
         SetForegroundWindow(to);
     }
 }
