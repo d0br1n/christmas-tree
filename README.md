@@ -30,7 +30,8 @@ decisions: `docs/superpowers/specs/2026-12-18-cinnamon-desklet-design.md`.
   the desktop is frozen.
 - **Right-click** menu: **Decorate…** (opens the decorator), **Spin slowly** (the tree turns by itself; the state
   is saved and restored at login), **Move** (the next drag moves the window) and **Quit**.
-- Only one copy runs: starting `xmas-tree` again tells the running one to open the decorator, then exits.
+- Only one copy runs: starting `xmas-tree` again tells the running one to open the decorator, then exits (on macOS,
+  opening the app again does the same).
 - Everything (settings, ornaments, strands, the window position, spin on/off) is saved to
   `~/.config/xmas-tree/tree.json` (`$XDG_CONFIG_HOME/xmas-tree/tree.json` when that is set), about 1 s after each
   change and on quit. A file that cannot be read is renamed to `tree.json.bad` and the default tree is used.
@@ -57,6 +58,12 @@ Nobody has tried these on real hardware yet, except Cinnamon on Linux Mint.
 Hyprland was not tested (it did not start in a container). The library is loaded when the program starts, so one binary
 runs with or without it: `sudo apt install libgtk-layer-shell0` (Fedora, Arch: `gtk-layer-shell`). Setting
 `GDK_BACKEND` to a single backend (`x11` or `wayland`) overrides the automatic choice.
+
+**Start at login** writes `~/.config/autostart/xmas-tree.desktop`. Full desktops (Cinnamon, GNOME, KDE, Xfce, MATE)
+run such entries; a window manager or compositor started on its own may not. i3 does it through `dex`, which its
+default config calls when installed, and Openbox runs its autostart files only when started by `openbox-session`. On
+sway, labwc and others, if the tree does not come back after logging in, start `xmas-tree` from the compositor's own
+config (sway: `exec xmas-tree`; labwc: a line `xmas-tree &` in `~/.config/labwc/autostart`).
 
 ### Build prerequisites
 - The Rust toolchain (via [rustup](https://rustup.rs)); the crates are `engine`, `render` and `app` in one
