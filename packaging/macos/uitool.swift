@@ -25,14 +25,14 @@ func windows() -> [Window] {
     }
 }
 
-func pause() { usleep(150_000) }
+func settle() { usleep(150_000) }
 
 func mouse(_ type: CGEventType, _ at: CGPoint, _ button: CGMouseButton) {
     let e = CGEvent(mouseEventSource: CGEventSource(stateID: .hidSystemState), mouseType: type,
                     mouseCursorPosition: at, mouseButton: button)!
     e.setIntegerValueField(.mouseEventClickState, value: 1)
     e.post(tap: .cghidEventTap)
-    pause()
+    settle()
 }
 
 let args = CommandLine.arguments
@@ -74,7 +74,7 @@ case "key":
     for down in [true, false] {
         CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: CGKeyCode(args[2])!,
                 keyDown: down)!.post(tap: .cghidEventTap)
-        pause()
+        settle()
     }
 case "may-post":
     print(CGPreflightPostEventAccess())
