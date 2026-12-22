@@ -18,7 +18,7 @@ desktop. On Linux only Cinnamon has been used by a person; other desktops are un
 | Fedora | `xmas-tree-@VERSION@-1.x86_64.rpm` |
 | Any Linux | `xmas-tree-@VERSION@-x86_64.AppImage`, or `xmas-tree-@VERSION@-linux-x86_64.tar.gz` (uses your GTK 3) |
 
-Needs: macOS 15 or later on Apple silicon, macOS 11 or later on Intel; on Linux, glibc 2.35 or newer (Ubuntu 22.04,
+Needs: macOS 11 or later (Apple silicon or Intel); on Linux, glibc 2.35 or newer (Ubuntu 22.04,
 Debian 12, Fedora 36 or newer).
 
 The right-click menu has **Start at login**. It is off until you choose it.
