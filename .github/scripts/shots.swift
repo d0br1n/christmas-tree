@@ -72,7 +72,7 @@ func shoot(_ name: String) {
 shoot("1-ornaments")
 click(145, 340)  // hang a star: it is selected, and the tag shows
 shoot("2-tag")
-click(-700, 60)  // the sky: let go of it
+click(-500, 60)  // the sky: let go of it
 click(174, 104)  // push the drawer in: the fronts are 51 apart now
 shoot("3-closed")
 click(174, 155); shoot("4-strings"); click(174, 155)

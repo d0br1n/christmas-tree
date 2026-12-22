@@ -63,7 +63,8 @@ A plain build without installing: `cd desklet && cargo build --release`, binary 
 Tests: `cd desklet && cargo test --release` (the render crate's golden test must stay exact).
 
 The decorator's font is Gabarito (SIL OFL 1.1, `desklet/app/fonts/`), built into the binary and used by this program only;
-nothing is installed. On Windows a copy is kept in `%LOCALAPPDATA%\xmas-tree\fonts`. If it cannot be loaded, the system's
+nothing is installed. Windows and macOS need it as files, which are kept in `%LOCALAPPDATA%\xmas-tree\fonts` and
+`~/Library/Caches/xmas-tree/fonts`. If it cannot be loaded, the system's
 sans-serif font is used.
 
 ### Performance decisions (user decisions, 2026-12-20)
@@ -153,4 +154,4 @@ Default (Rare) average gaps: shooting star ~32 s, shower ~4.5 min, aurora ~10 mi
 
 ## Licence
 MIT, see `LICENSE`. Bundled parts keep their own licences: the fonts in `desklet/render/fonts/` (JetBrains Mono under
-the OFL, DejaVu under its own licence) and code derived from ARM's optimized-routines (`desklet/engine/licenses/`).
+the OFL, DejaVu under its own licence) and `desklet/app/fonts/` (Gabarito under the OFL), and code derived from ARM's optimized-routines (`desklet/engine/licenses/`).

@@ -19,6 +19,8 @@ pub mod autostart;
 pub mod paths;
 
 #[cfg(any(windows, target_os = "macos", test))]
+mod font_files;
+#[cfg(any(windows, target_os = "macos", test))]
 mod lock;
 #[cfg(any(windows, target_os = "macos"))]
 mod second_launch;

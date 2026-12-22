@@ -57,8 +57,12 @@ try {
     $origin = New-Object System.Drawing.Point 0, 0
     [void][Shot]::ClientToScreen($hwnd, [ref]$origin)
     "decorator: $($rect.Right)x$($rect.Bottom) at $($origin.X),$($origin.Y)"
-    # positions on the panel are counted from the window's right edge (the panel is 360 wide) and its top
-    function At($x, $y) { [void][Shot]::SetCursorPos($origin.X + $rect.Right - 360 + $x, $origin.Y + $y); Start-Sleep -Milliseconds 150 }
+    # GTK draws the title bar and the shadow itself on Windows, inside this rectangle
+    $right = $origin.X + $rect.Right - 26
+    $top = $origin.Y + 60
+    $height = $rect.Bottom - 60 - 29
+    # positions on the panel are counted from the content's right edge (the panel is 360 wide) and its top
+    function At($x, $y) { [void][Shot]::SetCursorPos($right - 360 + $x, $top + $y); Start-Sleep -Milliseconds 150 }
     function Down { [Shot]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero) }
     function Up { [Shot]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
     function Click($x, $y) { At $x $y; Down; Start-Sleep -Milliseconds 80; Up; Start-Sleep -Milliseconds 900 }
@@ -75,7 +79,7 @@ try {
     Shoot '1-ornaments'
     Click 145 340                      # hang a star: it is selected, and the tag shows
     Shoot '2-tag'
-    Click -700 60                      # the sky: let go of it
+    Click -500 60                      # the sky: let go of it
     Click 174 104                      # push the drawer in: the fronts are 51 apart now
     Shoot '3-closed'
     Click 174 155; Shoot '4-strings'; Click 174 155
@@ -84,7 +88,7 @@ try {
     Click 174 206
     Click 174 257; Shoot '6-tree'; Click 174 257
     Click 174 308; Shoot '7-sky'
-    Click 278 ($rect.Bottom - 32); Start-Sleep 1; Shoot '8-taken-down'
+    Click 278 ($height - 32); Start-Sleep 1; Shoot '8-taken-down'
     if ($widget.HasExited) { throw "the widget exited with $($widget.ExitCode)" }
 } finally {
     if ($widget -and -not $widget.HasExited) { $widget.Kill() }

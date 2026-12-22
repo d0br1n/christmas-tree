@@ -220,19 +220,23 @@ impl Inner {
 /// scrolls).
 fn default_width(panel: &gtk::Box) -> i32 {
     let want = WIN_W as i32 + 2 * STAGE_PADDING + panel.preferred_width().1.max(PANEL_W);
-    screen_size().map_or(want, |(w, _)| want.min(w))
+    work_area().map_or(want, |(w, _)| want.min((w - DECORATION).max(PANEL_W + 320)))
 }
 
 /// Tall enough for the tree and the chest, but not taller than the screen (they then scroll).
 fn default_height() -> i32 {
     let want = CHEST_H.max(WIN_H as i32 + 2 * STAGE_PADDING);
-    screen_size().map_or(want, |(_, h)| want.min((h - 90).max(480)))
+    work_area().map_or(want, |(_, h)| want.min((h - DECORATION).max(480)))
 }
 
-/// The size of the monitor the window most likely opens on.
-fn screen_size() -> Option<(i32, i32)> {
+/// Room on the screen for the window's title bar, and for the shadow around it where GTK draws them itself (Windows,
+/// GNOME on Wayland): the default size is without them.
+const DECORATION: i32 = 64;
+
+/// The size of the screen the window most likely opens on, without the system's bars.
+fn work_area() -> Option<(i32, i32)> {
     let d = gdk::Display::default()?;
-    let g = d.primary_monitor().or_else(|| d.monitor(0))?.geometry();
+    let g = d.primary_monitor().or_else(|| d.monitor(0))?.workarea();
     Some((g.width(), g.height()))
 }
 

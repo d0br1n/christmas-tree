@@ -12,7 +12,7 @@ use objc2::runtime::{AnyObject, Bool};
 use objc2::{class, msg_send};
 
 use super::socket_instance::{self, Claim};
-use super::{APP_ID, autostart, lock, paths, second_launch};
+use super::{APP_ID, autostart, font_files, lock, paths, second_launch};
 
 /// In the app bundle GTK's data is under `Contents/Resources`, not where the libraries were built to look.
 fn use_bundled_data() {
@@ -229,53 +229,50 @@ pub fn before_present() {
 
 pub fn release_freed_memory() {}
 
-/// Give Pango `fonts` (file name, contents) for this process, through Core Text, from memory.
-pub fn add_fonts(fonts: &[(&str, &'static [u8])]) -> io::Result<()> {
+/// Give Pango `fonts` (file name, contents) for this process, through Core Text. It also takes fonts from memory, but
+/// leaves those out of the list of fonts Pango reads, so they are kept in `~/Library/Caches/xmas-tree/fonts`.
+pub fn add_fonts(fonts: &[(&str, &[u8])]) -> io::Result<()> {
     use std::ffi::c_void;
+    use std::os::unix::ffi::OsStrExt;
 
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
-        fn CFRelease(object: *const c_void);
-    }
-    #[link(name = "CoreGraphics", kind = "framework")]
-    unsafe extern "C" {
-        fn CGDataProviderCreateWithData(
-            info: *mut c_void,
-            data: *const c_void,
-            size: usize,
-            release: *const c_void,
+        fn CFURLCreateFromFileSystemRepresentation(
+            allocator: *const c_void,
+            path: *const u8,
+            length: isize,
+            is_directory: u8,
         ) -> *const c_void;
-        fn CGFontCreateWithDataProvider(provider: *const c_void) -> *const c_void;
+        fn CFRelease(object: *const c_void);
     }
     #[link(name = "CoreText", kind = "framework")]
     unsafe extern "C" {
-        fn CTFontManagerRegisterGraphicsFont(font: *const c_void, error: *mut *const c_void) -> bool;
+        fn CTFontManagerRegisterFontsForURL(url: *const c_void, scope: u32, error: *mut *const c_void) -> bool;
     }
     // libpangocairo (already linked through gtk)
     unsafe extern "C" {
         fn pango_cairo_font_map_set_default(map: *mut c_void);
     }
+    /// `kCTFontManagerScopeProcess`: for this process, until it ends.
+    const THIS_PROCESS: u32 = 1;
 
-    for (name, bytes) in fonts {
-        // SAFETY: the bytes are static, so the provider needs no release callback; what is created here is released
-        // here (Core Text keeps its own reference to the font), and a null error pointer means it is not wanted
+    let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
+    let dir = home.join("Library").join("Caches").join("xmas-tree").join("fonts");
+    for path in font_files::write(&dir, fonts)? {
+        let bytes = path.as_os_str().as_bytes();
+        // SAFETY: the path's bytes live through the call that copies them; the URL is released here; a null error
+        // pointer means it is not wanted
         let added = unsafe {
-            let data = CGDataProviderCreateWithData(
-                std::ptr::null_mut(),
-                bytes.as_ptr().cast(),
-                bytes.len(),
-                std::ptr::null(),
-            );
-            let font = CGFontCreateWithDataProvider(data);
-            CFRelease(data);
-            let added = !font.is_null() && CTFontManagerRegisterGraphicsFont(font, std::ptr::null_mut());
-            if !font.is_null() {
-                CFRelease(font);
+            let url =
+                CFURLCreateFromFileSystemRepresentation(std::ptr::null(), bytes.as_ptr(), bytes.len() as isize, 0);
+            let added = !url.is_null() && CTFontManagerRegisterFontsForURL(url, THIS_PROCESS, std::ptr::null_mut());
+            if !url.is_null() {
+                CFRelease(url);
             }
             added
         };
         if !added {
-            return Err(io::Error::other(format!("Core Text did not take {name}")));
+            return Err(io::Error::other(format!("Core Text did not take {}", path.display())));
         }
     }
     // Pango lists the system's fonts once, when a font map is made: the next one, for the widgets made from now on, has

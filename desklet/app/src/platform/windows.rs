@@ -20,7 +20,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, SetWindowPos, WINDOWPOS, WM_ENDSESSION, WM_WINDOWPOSCHANGING,
 };
 
-use super::{autostart, lock, paths, second_launch};
+use super::{autostart, font_files, lock, paths, second_launch};
 
 /// GTK's GApplication would start a D-Bus daemon (`gdbus.exe`) for a bus nothing else uses: point it at no bus.
 pub fn init_process() {
@@ -183,15 +183,7 @@ pub fn add_fonts(fonts: &[(&str, &[u8])]) -> io::Result<()> {
 
     let base = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
     let dir = base.join("xmas-tree").join("fonts");
-    std::fs::create_dir_all(&dir)?;
-    for (name, bytes) in fonts {
-        let path = dir.join(name);
-        if std::fs::read(&path).ok().as_deref() != Some(*bytes) {
-            // written aside and renamed, so another copy starting now never reads half a font
-            let part = dir.join(format!("{name}.{}.part", std::process::id()));
-            std::fs::write(&part, bytes)?;
-            std::fs::rename(&part, &path)?;
-        }
+    for path in font_files::write(&dir, fonts)? {
         let path = path.to_str().ok_or_else(|| io::Error::other("not a Unicode path"))?;
         let path = CString::new(path)?;
         let mut error = ptr::null_mut();
