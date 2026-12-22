@@ -22,6 +22,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::{autostart, font_files, lock, paths, second_launch};
 
+/// GTK draws the decorator's title bar here, so it can take the chest's colours.
+pub const TITLE_BAR_CSS: &str = include_str!("../title_bar.css");
+
 /// GTK's GApplication would start a D-Bus daemon (`gdbus.exe`) for a bus nothing else uses: point it at no bus.
 pub fn init_process() {
     if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {

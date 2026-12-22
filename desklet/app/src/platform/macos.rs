@@ -15,6 +15,9 @@ use objc2::{class, msg_send, sel};
 use super::socket_instance::{self, Claim};
 use super::{APP_ID, autostart, font_files, lock, paths, second_launch};
 
+/// The title bar keeps the system's look.
+pub const TITLE_BAR_CSS: &str = "";
+
 /// In the app bundle GTK's data is under `Contents/Resources`, not where the libraries were built to look.
 fn use_bundled_data() {
     let Ok(exe) = std::env::current_exe() else { return };

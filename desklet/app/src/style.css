@@ -4,8 +4,8 @@
    the drawers), brass (what is gripped, and what is on). Everything else is snow, bone or ink.
 
    Presses move nothing around them: what a key loses in padding it gains in margin. Animations run once. Loaded while
-   the window is open only (see `decorator::install_style`); all rules are for what is inside `.xmas-chest-ui`, so title
-   bars and dialogs keep the system's look. */
+   the window is open only (see `decorator::install_style`); all rules are for what is inside `.xmas-chest-ui`, so
+   dialogs keep the system's look, and so do title bars except on Windows (`title_bar.css`). */
 
 @define-color red #a11d24;
 @define-color red_warm #b0242b;

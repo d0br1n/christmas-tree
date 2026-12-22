@@ -36,6 +36,9 @@ pub fn init_process() {
 /// covers what it cannot see: a copy started where there is no bus (see [`InstanceGuard::confirm`]).
 pub const APP_FLAGS: gtk::gio::ApplicationFlags = gtk::gio::ApplicationFlags::empty();
 
+/// The title bar keeps the system's look.
+pub const TITLE_BAR_CSS: &str = "";
+
 /// Held by `main` while the app runs.
 pub struct InstanceGuard {
     name: String,

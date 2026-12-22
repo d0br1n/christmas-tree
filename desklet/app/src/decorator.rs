@@ -16,10 +16,13 @@ use gtk::prelude::*;
 use crate::desklet::{WIN_H, WIN_W, frame_index_now, next_tick_delay_ms, unix_ms_now};
 use crate::panel::{PANEL_W, Panel, PanelEnv};
 use crate::persist::Saver;
+use crate::platform;
 use crate::tree_view::TreeView;
 
 /// The window's CSS, loaded while it is open.
 const STYLE: &str = include_str!("style.css");
+/// The style class of the window itself, for its title bar.
+const WINDOW_CLASS: &str = "xmas-chest-window";
 /// The style class of the window's content; `style.css` only styles what is inside it.
 const STYLE_CLASS: &str = "xmas-chest-ui";
 /// The space between the tree and the window's edge (`style.css`: `.stage`).
@@ -72,6 +75,7 @@ impl DecoratorWindow {
         let window = gtk::Window::new(gtk::WindowType::Toplevel);
         window.set_title("Christmas tree \u{2014} decorate");
         window.set_role("xmas-tree-decorator");
+        window.style_context().add_class(WINDOW_CLASS);
         window.set_icon_list(&app_icons());
         crate::panel::font::register();
         let css = install_style();
@@ -264,7 +268,7 @@ fn work_area() -> Option<(i32, i32)> {
 fn install_style() -> Option<gtk::CssProvider> {
     let screen = gdk::Screen::default()?;
     let css = gtk::CssProvider::new();
-    if let Err(e) = css.load_from_data(style_for(text_scale(&screen)).as_bytes()) {
+    if let Err(e) = css.load_from_data((style_for(text_scale(&screen)) + platform::TITLE_BAR_CSS).as_bytes()) {
         eprintln!("xmas-tree: decorator style: {e}");
         return None;
     }
@@ -332,7 +336,9 @@ mod tests {
                 eprintln!("{e}");
                 n.set(n.get() + 1);
             });
-            css.load_from_data(style_for(1.25).as_bytes()).expect("it loads");
+            // Windows' title bar rules are parsed here too
+            let all = style_for(1.25) + include_str!("title_bar.css");
+            css.load_from_data(all.as_bytes()).expect("it loads");
             assert_eq!(errors.get(), 0);
         });
     }

@@ -1,0 +1,23 @@
+
+/* Windows only: GTK draws the decorator's title bar there (`platform::TITLE_BAR_CSS`). The chest's red lacquer, with a
+   brass line under it. Elsewhere the window manager draws the bar. */
+window.xmas-chest-window headerbar {
+  background-image: none;
+  background-color: #a11d24;
+  border-color: #38080b;
+  box-shadow: inset 0 -2px #e0a83a;
+}
+window.xmas-chest-window headerbar .title { color: #f6f3ed; }
+window.xmas-chest-window headerbar button.titlebutton {
+  background-image: none;
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  color: #f6f3ed;
+  -gtk-icon-shadow: none;
+}
+window.xmas-chest-window headerbar button.titlebutton:hover { background-color: #c6434a; }
+window.xmas-chest-window headerbar button.titlebutton:active { background-color: #741318; }
+/* dimmed, but still readable, when another window has the focus */
+window.xmas-chest-window headerbar:backdrop { background-color: #741318; }
+window.xmas-chest-window headerbar:backdrop .title { color: #e8dcc8; }
