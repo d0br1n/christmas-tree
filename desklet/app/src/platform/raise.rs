@@ -286,6 +286,8 @@ fn queue(watch: &Rc<Watch>) {
 pub fn watch(window: &gtk::Window) {
     if let Some(watch) = WATCH.with(|w| w.borrow().clone()) {
         watch.active.set(true);
+        // SAFETY: the connection and root window the watch was made with; `unwatch` gave the events up
+        unsafe { xroot::listen(watch.dpy, watch.root, xroot::RAISE) };
         queue(&watch);
         return;
     }
