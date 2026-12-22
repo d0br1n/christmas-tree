@@ -3,6 +3,9 @@
 # opens the decorator in it and leaves, and SIGTERM ends it cleanly. Uses a scratch config directory.
 #
 #   smoke.sh path/to/xmas-tree
+#
+# For the packaging tests: XMAS_SMOKE_SHOT is a command run while the widget and the decorator are both open;
+# XMAS_SMOKE_EXEC is the Exec= value "Start at login" must write.
 set -euo pipefail
 
 bin=$1
@@ -45,6 +48,8 @@ SWIFT
 
 "$bin" 2>"$tmp/err" &
 pid=$!
+# a cold start can be slow (an AppImage in a container): wait for the first frame, then let it settle
+for _ in $(seq 150); do grep -q "trace: first draw" "$tmp/err" && break; sleep 0.2; done
 sleep 8
 alive "after 8 s"
 grep "trace: first draw" "$tmp/err" || fail "no first draw"
@@ -67,6 +72,7 @@ alive "after a second launch"
 after=$(windows)
 echo "windows after a second launch: $after"
 [[ $(grep -c . <<<"$after") == 2 ]] || fail "the second launch did not open the decorator"
+[[ -z ${XMAS_SMOKE_SHOT:-} ]] || "$XMAS_SMOKE_SHOT"
 
 if [[ $os == Linux ]]; then
     # "Start at login" from the right-click menu writes the autostart entry, and takes it away again
@@ -90,6 +96,7 @@ if [[ $os == Linux ]]; then
     [[ -f $entry ]] || fail "the menu did not write the autostart entry"
     grep -q "^Exec=.*xmas-tree" "$entry" || fail "the entry does not start the widget"
     cat "$entry"
+    [[ -z ${XMAS_SMOKE_EXEC:-} ]] || grep -qxF "Exec=$XMAS_SMOKE_EXEC" "$entry" || fail "Exec is not $XMAS_SMOKE_EXEC"
     toggle_login
     [[ ! -e $entry ]] || fail "the menu did not remove the autostart entry"
     echo "start at login: on and off from the menu"

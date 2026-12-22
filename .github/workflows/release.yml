@@ -26,6 +26,73 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  build-linux:
+    name: build linux-x86_64
+    runs-on: ubuntu-22.04
+    # a bare 22.04: the AppImage takes the GTK libraries installed here, and nothing else should slip in
+    container: ubuntu:22.04
+    timeout-minutes: 60
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Build tools and GTK
+        run: |
+          apt-get update -q
+          apt-get install -qy --no-install-recommends build-essential pkg-config dpkg-dev rpm python3 curl \
+              ca-certificates git file patchelf desktop-file-utils libgtk-3-dev libx11-dev libxext-dev librsvg2-dev \
+              libgirepository1.0-dev libglib2.0-bin libgtk-3-bin shared-mime-info ubuntu-keyring
+          curl -sSf --retry 3 https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: cargo build --release --locked
+        working-directory: desklet
+
+      - name: Package
+        run: packaging/linux/package.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xmas-tree-linux-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sources-appimage
+          path: dist-sources/*
+          if-no-files-found: error
+
+  test-linux:
+    name: test linux-x86_64
+    needs: build-linux
+    # only docker is used: every download is installed into its own clean container
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: xmas-tree-linux-x86_64
+          path: dist
+
+      - name: Test each download in a clean container
+        run: packaging/linux/test.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: shots-linux
+          path: shots
+          if-no-files-found: warn
+
   build-windows:
     name: build windows-x86_64
     runs-on: windows-2025
@@ -162,7 +229,7 @@ jobs:
 
   release:
     name: draft release
-    needs: [test-windows, test-macos]
+    needs: [test-linux, test-windows, test-macos]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-22.04
     timeout-minutes: 30

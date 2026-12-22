@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Christmas tree
+Comment=Animated glyph Christmas tree on the desktop
+Exec=xmas-tree
+Icon=xmas-tree
+Terminal=false
+Categories=Utility;
+StartupWMClass=Xmas-tree
+StartupNotify=false
