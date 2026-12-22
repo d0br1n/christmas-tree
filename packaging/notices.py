@@ -46,6 +46,7 @@ def main():
     fonts = DESKLET / "render" / "fonts"
     for name in ("JetBrainsMono-OFL.txt", "DejaVu-LICENSE.txt", "DejaVu-AUTHORS.txt"):
         shutil.copy(fonts / name, out / name)
+    shutil.copy(DESKLET / "app" / "fonts" / "Gabarito-OFL.txt", out / "Gabarito-OFL.txt")
     shutil.copy(DESKLET / "engine" / "licenses" / "ARM-optimized-routines.LICENSE", out / "ARM-optimized-routines.txt")
     header = []
     for line in (DESKLET / "engine" / "src" / "fdlibm_trig.rs").read_text().splitlines():
