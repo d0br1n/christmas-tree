@@ -11,34 +11,30 @@ runs:
         sudo apt-get update -q
         sudo apt-get install -qy libgtk-3-dev xvfb xauth x11-utils xdotool dbus
 
-    - name: GTK (macOS arm64, Homebrew)
-      if: runner.os == 'macOS' && runner.arch == 'ARM64'
-      shell: bash
-      run: |
-        brew install gtk+3 pkgconf
-        # packaging rewrites the library paths to longer ones: leave room in the Mach-O header
-        echo "RUSTFLAGS=-C link-arg=-Wl,-headerpad_max_install_names" >>"$GITHUB_ENV"
-
-    # Homebrew has no Intel bottles for this stack any more (it starts building 32 formulae from source), so Intel
-    # takes the prebuilt Quartz GTK from conda-forge
-    - name: GTK (macOS x86_64, conda-forge)
-      if: runner.os == 'macOS' && runner.arch == 'X64'
+    # Both Macs take the prebuilt Quartz GTK from conda-forge: its libraries run on macOS 11 (Homebrew's need the builder's
+    # own macOS on Apple silicon, and it no longer has Intel bottles). The whole environment is locked, by URL and
+    # checksum, so a build cannot drift; see the head of the lock files.
+    - name: GTK (macOS, conda-forge)
+      if: runner.os == 'macOS'
       shell: bash
       env:
         MICROMAMBA_VERSION: "2.10.0-1"
-        MICROMAMBA_SHA256: 0d6a447ffb45a422089b10da0ee284a975e3c511e8445d561ce527626c542324
       run: |
+        case $RUNNER_ARCH in
+          ARM64) platform=osx-arm64 sha=488515013ecdeb3756bb81439a58d612866abecd0b3f3bbbc69de5e31a04efff ;;
+          X64) platform=osx-64 sha=0d6a447ffb45a422089b10da0ee284a975e3c511e8445d561ce527626c542324 ;;
+          *) echo "no GTK for $RUNNER_ARCH" >&2; exit 1 ;;
+        esac
         mm="$RUNNER_TEMP/micromamba"
-        curl -sSfL --retry 3 -o "$mm" "https://github.com/mamba-org/micromamba-releases/releases/download/$MICROMAMBA_VERSION/micromamba-osx-64"
-        echo "$MICROMAMBA_SHA256  $mm" | shasum -a 256 -c -
+        curl -sSfL --retry 3 -o "$mm" "https://github.com/mamba-org/micromamba-releases/releases/download/$MICROMAMBA_VERSION/micromamba-$platform"
+        echo "$sha  $mm" | shasum -a 256 -c -
         chmod +x "$mm"
         prefix="$RUNNER_TEMP/gtk"
-        # the whole environment is locked (URLs and checksums), so a build cannot drift; see the lock file's head
-        "$mm" create -y -q -r "$RUNNER_TEMP/mamba" -p "$prefix" -f "$GITHUB_WORKSPACE/packaging/macos/lock-osx-64.txt"
+        "$mm" create -y -q -r "$RUNNER_TEMP/mamba" -p "$prefix" -f "$GITHUB_WORKSPACE/packaging/macos/lock-$platform.txt"
         {
           echo "PKG_CONFIG=$prefix/bin/pkg-config"
           echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig:$prefix/share/pkgconfig"
-          # the libraries are @rpath ones
+          # the libraries are @rpath ones; packaging rewrites their paths to longer ones: leave room in the header
           echo "RUSTFLAGS=-C link-arg=-Wl,-rpath,$prefix/lib -C link-arg=-Wl,-headerpad_max_install_names"
         } >>"$GITHUB_ENV"
 
