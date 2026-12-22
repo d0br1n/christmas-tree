@@ -128,7 +128,7 @@ fn window_manager(screen: &gdk::Screen) -> Option<String> {
 pub fn setup_window(window: &gtk::ApplicationWindow) {
     let display = window.display().type_().name().to_string();
     if display.contains("Wayland") && layer::lib().is_some_and(|l| l.attach(window.upcast_ref())) {
-        LAYER.set(true);
+        PLACEMENT.set(Placement::Layer);
         return;
     }
     let x11 = display.contains("X11");
@@ -144,15 +144,30 @@ pub fn setup_window(window: &gtk::ApplicationWindow) {
         window.stick();
     }
     window.set_keep_below(r.keep_below);
+    if r.type_hint == gdk::WindowTypeHint::Utility {
+        // a tiling window manager
+        PLACEMENT.set(Placement::Requested);
+    }
     if r.raise_over_desktop && x11 {
         raise::watch(window.upcast_ref());
     }
 }
 
+/// Who knows where the window is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Placement {
+    /// The window manager moves it on request and reports where it is.
+    Window,
+    /// A tiling window manager puts its frame at the requested place but reports the window inside it: the widget
+    /// remembers what it asked for, or it would creep by the frame's width at every start.
+    Requested,
+    /// A layer surface: the compositor places it from margins, and reports no position.
+    Layer,
+}
+
 thread_local! {
-    /// The widget is a layer surface: the compositor places it from margins, and reports no position.
-    static LAYER: Cell<bool> = const { Cell::new(false) };
-    /// Where the layer surface is, in the coordinates of the whole layout.
+    static PLACEMENT: Cell<Placement> = const { Cell::new(Placement::Window) };
+    /// Where the window was last put (a layer surface: in the coordinates of the whole layout).
     static PLACED: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
     /// A move was sent to the compositor and no frame has been drawn since: pointer events still use the old place.
     static IN_FLIGHT: Cell<bool> = const { Cell::new(false) };
@@ -160,11 +175,11 @@ thread_local! {
 
 /// Put the window at `(x, y)`.
 pub fn place(window: &gtk::ApplicationWindow, x: i32, y: i32) {
-    if !LAYER.get() {
+    PLACED.set((x, y));
+    if PLACEMENT.get() != Placement::Layer {
         window.move_(x, y);
         return;
     }
-    PLACED.set((x, y));
     let Some(lib) = layer::lib() else { return };
     let display = window.display();
     // the output holding the window's centre, else the one at its corner or the first
@@ -190,7 +205,7 @@ pub fn place(window: &gtk::ApplicationWindow, x: i32, y: i32) {
 
 /// Where a configure event says the window is; `None` when it cannot tell.
 pub fn reported_position(event: &gdk::EventConfigure) -> Option<(i32, i32)> {
-    (!LAYER.get()).then(|| event.position())
+    (PLACEMENT.get() == Placement::Window).then(|| event.position())
 }
 
 /// A drag that moves the window (*Move*). Muffin does not move a desklet window on request (`begin_move_drag` is
@@ -199,35 +214,32 @@ pub fn reported_position(event: &gdk::EventConfigure) -> Option<(i32, i32)> {
 pub struct MoveDrag {
     /// The pointer at the press: in root coordinates on X11, in the window's own on a layer surface.
     grab: (f64, f64),
-    /// The window at the press (X11).
+    /// The window at the press.
     start: (i32, i32),
 }
 
 impl MoveDrag {
     pub fn begin(window: &gtk::ApplicationWindow, event: &gdk::EventButton) -> MoveDrag {
         IN_FLIGHT.set(false);
-        if LAYER.get() {
-            MoveDrag {
-                grab: event.position(),
-                start: PLACED.get(),
-            }
-        } else {
-            MoveDrag {
-                grab: event.root(),
-                start: window.position(),
-            }
-        }
+        let (grab, start) = match PLACEMENT.get() {
+            Placement::Window => (event.root(), window.position()),
+            Placement::Requested => (event.root(), PLACED.get()),
+            Placement::Layer => (event.position(), PLACED.get()),
+        };
+        MoveDrag { grab, start }
     }
 
     /// Follow the pointer. Returns the new position when the caller has to save it (no configure event will).
     pub fn motion(&self, window: &gtk::ApplicationWindow, event: &gdk::EventMotion) -> Option<(i32, i32)> {
-        if !LAYER.get() {
+        if PLACEMENT.get() != Placement::Layer {
             let (rx, ry) = event.root();
-            window.move_(
+            let new = (
                 self.start.0 + (rx - self.grab.0).round() as i32,
                 self.start.1 + (ry - self.grab.1).round() as i32,
             );
-            return None;
+            window.move_(new.0, new.1);
+            PLACED.set(new);
+            return (PLACEMENT.get() == Placement::Requested).then_some(new);
         }
         // The pointer's place inside the surface says how far the surface is behind it. That is only true once the
         // compositor has applied the last move, so events are skipped until a frame after it.
@@ -266,7 +278,7 @@ impl MoveDrag {
 
     /// The button was released: a layer surface now moves to the output it is on.
     pub fn end(&self, window: &gtk::ApplicationWindow) {
-        if LAYER.get() {
+        if PLACEMENT.get() == Placement::Layer {
             let (x, y) = PLACED.get();
             if (x, y) != self.start {
                 place(window, x, y);
