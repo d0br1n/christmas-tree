@@ -18,10 +18,14 @@ use crate::panel::{PANEL_W, Panel, PanelEnv};
 use crate::persist::Saver;
 use crate::tree_view::TreeView;
 
-/// The panel's CSS, loaded for this window only.
+/// The window's CSS, loaded while it is open.
 const STYLE: &str = include_str!("style.css");
-/// The style class of the window; `style.css` only styles what is inside a window with it.
-const STYLE_CLASS: &str = "xmas-deco";
+/// The style class of the window's content; `style.css` only styles what is inside it.
+const STYLE_CLASS: &str = "xmas-chest-ui";
+/// The space between the tree and the window's edge (`style.css`: `.stage`).
+const STAGE_PADDING: i32 = 8;
+/// The height at which the chest shows any drawer and the selected ornament's tag without scrolling.
+const CHEST_H: i32 = 880;
 
 /// A `connect_closed` callback.
 type ClosedCallback = Box<dyn Fn(i64)>;
@@ -51,7 +55,6 @@ impl DecoratorWindow {
         let window = gtk::Window::new(gtk::WindowType::Toplevel);
         window.set_title("Christmas tree \u{2014} decorate");
         window.set_role("xmas-tree-decorator");
-        window.style_context().add_class(STYLE_CLASS);
         crate::panel::font::register();
         let css = install_style();
 
@@ -77,9 +80,11 @@ impl DecoratorWindow {
         let view = TreeView::new(engine, saver, &panel.handles());
         let _ = slot.set(view.clone());
 
-        // the tree on the left (scrolls on a screen too small for it), the panel on the right
+        // the tree on the left (scrolls in a window too small for it), the panel on the right
         let stage = gtk::Box::new(gtk::Orientation::Vertical, 0);
         stage.style_context().add_class("stage");
+        stage.set_halign(gtk::Align::Center);
+        stage.set_valign(gtk::Align::Center);
         stage.pack_start(view.widget(), false, false, 0);
         let left = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
         left.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
@@ -88,13 +93,10 @@ impl DecoratorWindow {
         left.set_min_content_height(320);
         left.set_propagate_natural_width(true);
         left.set_propagate_natural_height(true);
-        left.set_margin_start(8);
-        left.set_margin_end(8);
-        left.set_margin_top(8);
-        left.set_margin_bottom(8);
         left.add(&stage);
 
         let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        root.style_context().add_class(STYLE_CLASS);
         root.pack_start(&left, true, true, 0);
         root.pack_start(panel.widget(), false, false, 0);
         window.add(&root);
@@ -172,11 +174,11 @@ impl DecoratorWindow {
     }
 }
 
-/// The focus is on a control that uses the keys itself (a slider, a list, a text field): the tree's keys are not
-/// taken from it (`page.html:305`: `INPUT`, `SELECT`, `TEXTAREA`).
+/// The focus is on a control that uses the keys itself (a slider, a text field): the tree's keys are not taken from it
+/// (`page.html:305`: `INPUT`, `SELECT`, `TEXTAREA`).
 fn typing_focus(win: &gtk::Window) -> bool {
-    let Some(f) = win.focused_widget() else { return false };
-    f.is::<gtk::Range>() || f.is::<gtk::Entry>() || f.ancestor(gtk::ComboBox::static_type()).is_some()
+    win.focused_widget()
+        .is_some_and(|f| f.is::<gtk::Range>() || f.is::<gtk::Entry>())
 }
 
 impl Inner {
@@ -214,12 +216,12 @@ impl Inner {
 }
 
 fn default_width() -> i32 {
-    WIN_W as i32 + 16 + 16 + 2 + PANEL_W + 8
+    WIN_W as i32 + 2 * STAGE_PADDING + PANEL_W
 }
 
-/// Tall enough for the tree and its frame, but not taller than the screen (the tree then scrolls).
+/// Tall enough for the tree and the chest, but not taller than the screen (they then scroll).
 fn default_height() -> i32 {
-    let want = WIN_H as i32 + 16 + 16 + 2 + 8;
+    let want = CHEST_H.max(WIN_H as i32 + 2 * STAGE_PADDING);
     let screen = gdk::Display::default()
         .and_then(|d| d.primary_monitor().or_else(|| d.monitor(0)))
         .map(|m| m.geometry().height());
@@ -227,8 +229,8 @@ fn default_height() -> i32 {
 }
 
 /// Load `style.css`. GTK 3 applies a provider added to one widget's style context to that widget alone, not to its
-/// children, so it is added for the screen; every selector in it starts with `window.xmas-deco`, so it styles this
-/// window only, and the provider is removed when the window is closed.
+/// children, so it is added for the screen; every selector in it starts with `.xmas-chest-ui`, so it styles this window's
+/// content only, and the provider is removed when the window is closed.
 fn install_style() -> Option<gtk::CssProvider> {
     let css = gtk::CssProvider::new();
     if let Err(e) = css.load_from_data(STYLE.as_bytes()) {
@@ -244,10 +246,10 @@ fn install_style() -> Option<gtk::CssProvider> {
 mod tests {
     use super::*;
     use crate::gtk_test::{Fixture, on_gtk_thread, pump};
-    use crate::panel::Controls;
+    use crate::panel::{Choice, Controls};
     use engine::{LightColors, LightMode, SkyRate, StatePatch, StrandKind};
 
-    fn pick(c: &gtk::ComboBoxText, id: Option<&str>) {
+    fn pick(c: &Choice, id: Option<&str>) {
         c.set_active_id(id);
     }
 
@@ -292,7 +294,7 @@ mod tests {
             assert_eq!(ui.prehung.active_id().as_deref(), Some("silver"));
             assert!(ui.icicles.is_active());
             assert!(!ui.lights.is_active());
-            assert_eq!(ui.lights.label().as_deref(), Some("Lights off"));
+            assert_eq!(ui.lights.text(), "Lights off");
             assert!(!saver.is_dirty(), "showing the state is not a change");
 
             // toggling Icicles changes the engine and marks the saver dirty
@@ -430,7 +432,7 @@ mod tests {
             let fx = Fixture::new("dpause");
             let paused = Rc::new(Cell::new(true));
             let d = DecoratorWindow::new(fx.engine.clone(), fx.saver.clone(), paused.clone());
-            assert_eq!(d.inner.panel.ui.play.label().as_deref(), Some("Play"));
+            assert_eq!(d.inner.panel.ui.play.text(), "Play");
             d.press_play();
             assert!(!paused.get());
             d.press_play();
@@ -452,7 +454,13 @@ mod tests {
             let view = Rc::downgrade(&d.inner.view);
             let area = d.inner.view.widget().downgrade();
             let chip = d.inner.panel.handles().palette[0].button.downgrade();
-            let selcol = d.inner.panel.handles().selcol.downgrade();
+            let selcol = Rc::downgrade(&d.inner.panel.handles().selcol);
+            let tag = d.inner.panel.handles().selbox.downgrade();
+            let drawers = Rc::downgrade(&d.inner.panel.ui.drawers);
+            let front = d.inner.panel.ui.drawers.list[2].front.downgrade();
+            // feedback still running when the window closes holds nothing either
+            d.inner.panel.ui.auto.clicked();
+            d.inner.panel.ui.snow.scale.set_value(12.0);
             d.close();
             drop(d);
             pump(Duration::from_millis(120));
@@ -461,7 +469,12 @@ mod tests {
             assert!(view.upgrade().is_none(), "the tree view is freed");
             assert!(area.upgrade().is_none(), "its drawing area is finalised");
             assert!(chip.upgrade().is_none(), "the palette chips are finalised");
-            assert!(selcol.upgrade().is_none(), "the selection box is finalised");
+            assert!(selcol.upgrade().is_none(), "the tag's colours are freed");
+            assert!(tag.upgrade().is_none(), "the tag is finalised");
+            assert!(
+                drawers.upgrade().is_none() && front.upgrade().is_none(),
+                "the drawers are freed"
+            );
             assert!(window.upgrade().is_none(), "the window is finalised");
             assert!(button.upgrade().is_none(), "its buttons are finalised");
             assert!(scale.upgrade().is_none(), "its sliders are finalised");

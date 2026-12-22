@@ -1,13 +1,17 @@
-//! The decorator's control panel: the header (Play / Pause) and the scrolled sections of `xl/page.html`'s `<aside>`
-//! (controls at `:84-140`, wiring at `:190-262`), and the bindings between the controls and the shared engine.
+//! The decorator's control panel: a red-lacquered chest of decorations beside the tree. Its head has the title and Play /
+//! Pause, its drawers the controls of `xl/page.html`'s `<aside>` (`:84-140`, wiring at `:190-262`), a gift tag the
+//! selected ornament, and its foot *Decorate for me* and *Take all down*. This file says what is in it and binds the
+//! controls to the shared engine; how they look, move and answer is in `panel/parts.rs`, `panel/stitch.rs` and
+//! `style.css`.
 //!
 //! Every control reads and writes the engine (`StatePatch`) and calls `Saver::touch`. The panel follows the engine:
 //! [`Panel::sync_if_changed`] (called every tick) compares the engine's state with what the widgets last showed, so a
-//! change made elsewhere (the desklet's *Spin slowly* menu item, a drag on the tree, Task 18's interactions) shows up
-//! in the controls. The widgets Task 18's tree view needs (palette, bauble size, selection box, brush, turn speed) are
-//! in [`PanelHandles`].
+//! change made elsewhere (the desklet's *Spin slowly* menu item, a drag on the tree) shows up in the controls. The
+//! widgets the tree view needs (palette, bauble size, the tag, brush, turn speed) are in [`PanelHandles`].
 
 pub(crate) mod font;
+mod parts;
+mod stitch;
 
 use std::cell::{Cell, RefCell};
 use std::f64::consts::{PI, TAU};
@@ -15,19 +19,24 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use engine::{
-    Engine, LightColors, LightMode, ORN_COLOR_NAMES, OrnType, OrnamentSpec, SkyRate, State, StatePatch, StrandKind,
+    Engine, LightColors, LightMode, ORN_COLOR_NAMES, OrnType, Ornament, OrnamentSpec, SkyRate, State, StatePatch,
+    StrandKind,
 };
 use gtk::gdk;
 use gtk::prelude::*;
 
 use crate::persist::Saver;
+pub(crate) use parts::Choice;
+use parts::{Drawer, Drawers, Flash, Key, Latch, Slider, class, describe, grid, hbox, label, vbox};
+use render::Atlas;
+use stitch::{Band, PlayIcon, Swatch};
 
 /// *Tidy <-> wild* rebuilds the tree: changes that arrive without a press (the wheel, the keyboard) apply once the
 /// slider has been still this long. (Dragging applies on release, as `page.html:202` does on `change`.)
 const MESSY_DEBOUNCE: Duration = Duration::from_millis(300);
 
 /// Width the panel asks for.
-pub(crate) const PANEL_W: i32 = 336;
+pub(crate) const PANEL_W: i32 = 360;
 /// `page.html`: `TW_NAMES`.
 const TW_NAMES: [&str; 6] = ["", "thin", "light", "full", "thick", "fluffy"];
 
@@ -39,26 +48,50 @@ const LIGHT_MODES: [(&str, &str, LightMode); 6] = [
     ("warm", "Flicker", LightMode::Warm),
     ("steady", "Steady", LightMode::Steady),
 ];
-const LIGHT_COLORS: [(&str, &str, LightColors); 4] = [
-    ("multi", "Multicolour", LightColors::Multi),
-    ("warm", "Warm white", LightColors::Warm),
-    ("ice", "Icy blue", LightColors::Ice),
-    ("gold", "Gold", LightColors::Gold),
+/// The light schemes: id, name, whole name, and the bulbs on its key.
+const LIGHT_COLORS: [(&str, &str, &str, LightColors, [u32; 4]); 4] = [
+    (
+        "multi",
+        "Multi",
+        "Multicolour",
+        LightColors::Multi,
+        [0xff5a4e, 0xffc94a, 0x4fd37e, 0x4fa8ff],
+    ),
+    (
+        "warm",
+        "Warm",
+        "Warm white",
+        LightColors::Warm,
+        [0xffd9a0, 0xffe4b8, 0xffd9a0, 0xffe4b8],
+    ),
+    (
+        "ice",
+        "Icy",
+        "Icy blue",
+        LightColors::Ice,
+        [0xffffff, 0x8fd3ff, 0x8fd3ff, 0xffffff],
+    ),
+    (
+        "gold",
+        "Gold",
+        "Gold",
+        LightColors::Gold,
+        [0xffc94a, 0xffe9b0, 0xffc94a, 0xffe9b0],
+    ),
 ];
 const SKY_RATES: [(&str, &str, SkyRate); 3] = [
     ("rare", "Rare", SkyRate::Rare),
     ("sometimes", "Sometimes", SkyRate::Sometimes),
     ("often", "Often", SkyRate::Often),
 ];
-/// The pre-hung tinsel colour presets; anything else in the state is "Custom colour".
-const PREHUNG: [(&str, &str); 5] = [
-    ("classic", "Gold & silver"),
-    ("gold", "Gold"),
-    ("silver", "Silver"),
-    ("red", "Red"),
-    ("custom", "Custom colour"),
+/// The pre-hung tinsel colour presets (id, name, whole name); anything else in the state is "Custom colour".
+const PREHUNG: [(&str, &str, &str); 5] = [
+    ("classic", "Mixed", "Gold & silver"),
+    ("gold", "Gold", "Gold"),
+    ("silver", "Silver", "Silver"),
+    ("red", "Red", "Red"),
+    ("custom", "Custom", "Custom colour"),
 ];
-
 /// One chip of the ornament palette (`page.html`: `PAL`).
 #[derive(Clone, Copy, Debug)]
 pub struct PaletteItem {
@@ -136,12 +169,13 @@ pub struct Brush {
     pub color: &'static str,
 }
 
-const BRUSHES: [(&str, StrandKind, &str); 5] = [
-    ("Gold tinsel", StrandKind::Tinsel, "gold"),
-    ("Silver tinsel", StrandKind::Tinsel, "silver"),
-    ("Red tinsel", StrandKind::Tinsel, "red"),
-    ("Custom tinsel", StrandKind::Tinsel, "custom"),
-    ("Light string", StrandKind::Lights, ""),
+/// The brushes: name, whole name, kind, tinsel preset.
+const BRUSHES: [(&str, &str, StrandKind, &str); 5] = [
+    ("Gold", "Gold tinsel", StrandKind::Tinsel, "gold"),
+    ("Silver", "Silver tinsel", StrandKind::Tinsel, "silver"),
+    ("Red", "Red tinsel", StrandKind::Tinsel, "red"),
+    ("Custom", "Custom tinsel", StrandKind::Tinsel, "custom"),
+    ("Lights", "Light string", StrandKind::Lights, ""),
 ];
 /// Index of *Custom tinsel* in [`BRUSHES`].
 const CUSTOM_BRUSH: usize = 3;
@@ -151,6 +185,15 @@ const CUSTOM_BRUSH: usize = 3;
 pub struct PaletteChip {
     pub item: PaletteItem,
     pub button: gtk::Button,
+    picture: gtk::Image,
+    hung: Rc<Flash>,
+}
+
+impl PaletteChip {
+    /// The ornament went from its compartment to the tree: it hops out, and the next one drops in.
+    pub fn hung(&self) {
+        self.hung.play(&self.picture, "hung", 440);
+    }
 }
 
 /// A [`BrushSlot`] listener.
@@ -202,8 +245,7 @@ const RECENT_MAX: usize = 8;
 
 impl RecentColors {
     fn new() -> Rc<RecentColors> {
-        let widget = gtk::Box::new(gtk::Orientation::Horizontal, 5);
-        widget.style_context().add_class("recent");
+        let widget = hbox(2, "recent");
         Rc::new(RecentColors {
             widget,
             list: RefCell::new(Vec::new()),
@@ -232,9 +274,11 @@ impl RecentColors {
         }
         for c in self.colors() {
             let b = gtk::Button::new();
-            b.style_context().add_class("swatch-btn");
+            class(&b, "swatch");
             b.set_tooltip_text(Some(&c));
-            let sw = Swatch::new(16);
+            describe(&b, &format!("Use custom tinsel colour {c}"));
+            b.set_valign(gtk::Align::Center);
+            let sw = Swatch::new(14, 20);
             sw.set_hex(&c);
             b.add(&sw.area);
             let w = Rc::downgrade(self);
@@ -266,62 +310,16 @@ fn is_hex(s: &str) -> bool {
     s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// A small rounded square of one colour (`.swatch`), drawn by Cairo so no per-widget style sheet is needed.
-#[derive(Clone)]
-pub(crate) struct Swatch {
-    pub(crate) area: gtk::DrawingArea,
-    rgb: Rc<Cell<(f64, f64, f64)>>,
-}
-
-impl Swatch {
-    fn new(size: i32) -> Swatch {
-        let area = gtk::DrawingArea::new();
-        area.set_size_request(size, size);
-        area.set_valign(gtk::Align::Center);
-        let rgb = Rc::new(Cell::new((0.31, 0.76, 1.0)));
-        let c = rgb.clone();
-        area.connect_draw(move |a, cr| {
-            let (w, h) = (f64::from(a.allocated_width()), f64::from(a.allocated_height()));
-            let (r, g, b) = c.get();
-            rounded(cr, 0.5, 0.5, w - 1.0, h - 1.0, 3.0);
-            cr.set_source_rgb(r, g, b);
-            let _ = cr.fill_preserve();
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.33);
-            cr.set_line_width(1.0);
-            let _ = cr.stroke();
-            glib::Propagation::Stop
-        });
-        Swatch { area, rgb }
-    }
-
-    fn set_hex(&self, hex: &str) {
-        if let Ok(c) = gdk::RGBA::parse(hex) {
-            self.rgb.set((c.red(), c.green(), c.blue()));
-            self.area.queue_draw();
-        }
-    }
-}
-
-fn rounded(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
-    use std::f64::consts::FRAC_PI_2;
-    cr.new_sub_path();
-    cr.arc(x + w - r, y + r, r, -FRAC_PI_2, 0.0);
-    cr.arc(x + w - r, y + h - r, r, 0.0, FRAC_PI_2);
-    cr.arc(x + r, y + h - r, r, FRAC_PI_2, PI);
-    cr.arc(x + r, y + r, r, PI, 3.0 * FRAC_PI_2);
-    cr.close_path();
-}
-
 /// The panel's widgets and values the tree view needs.
 #[derive(Clone)]
 pub struct PanelHandles {
     pub palette: Vec<PaletteChip>,
     /// *Bauble size* 0.8-4 (UI only, not saved).
     pub bauble_size: gtk::Scale,
-    /// The *Selected* box, hidden until an ornament is selected.
-    pub selbox: gtk::Box,
+    /// The gift tag of the selected ornament: it slides up when one is selected.
+    pub selbox: gtk::Revealer,
     pub selname: gtk::Label,
-    pub selcol: gtk::ComboBoxText,
+    pub selcol: Rc<Choice>,
     pub selrm: gtk::Button,
     pub seldone: gtk::Button,
     /// *Turn speed* 0.2-2 (UI only): how fast the tree turns while painting a strand.
@@ -335,64 +333,55 @@ pub struct PanelHandles {
     pub recent: Rc<RecentColors>,
 }
 
-/// A slider with its value label; the label follows the slider whoever moves it.
-pub(crate) struct Slider {
-    pub(crate) scale: gtk::Scale,
-    pub(crate) value: gtk::Label,
-    pub(crate) fmt: fn(f64) -> String,
-}
-
-impl Slider {
-    pub(crate) fn new(min: f64, max: f64, step: f64, digits: i32, fmt: fn(f64) -> String) -> Slider {
-        let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, min, max, step);
-        scale.set_draw_value(false);
-        scale.set_digits(digits);
-        scale.set_hexpand(true);
-        let value = gtk::Label::new(None);
-        value.set_xalign(1.0);
-        value.set_width_chars(7);
-        value.style_context().add_class("value");
-        value.set_text(&fmt(scale.value()));
-        {
-            let label = value.clone();
-            scale.connect_value_changed(move |s| label.set_text(&fmt(s.value())));
-        }
-        Slider { scale, value, fmt }
-    }
-
-    /// Set the value (rounded to the slider's digits); the label shows it even when it did not change.
-    fn set(&self, v: f64) {
-        self.scale.set_value(v);
-        self.value.set_text(&(self.fmt)(self.scale.value()));
-    }
-}
-
 /// Everything the panel is made of, except what is in [`PanelHandles`].
 pub(crate) struct Controls {
-    pub(crate) play: gtk::Button,
+    pub(crate) play: Key,
+    play_icon: PlayIcon,
+    band: Band,
+    pub(crate) drawers: Rc<Drawers>,
     pub(crate) snow: Slider,
     pub(crate) bright: Slider,
     pub(crate) yaw: Slider,
     pub(crate) messy: Slider,
     pub(crate) twidth: Slider,
-    pub(crate) spin: gtk::ToggleButton,
-    pub(crate) lights: gtk::ToggleButton,
-    pub(crate) strung: gtk::ToggleButton,
-    pub(crate) tinsel: gtk::ToggleButton,
-    pub(crate) icicles: gtk::ToggleButton,
-    pub(crate) sky_events: gtk::ToggleButton,
-    pub(crate) sky_rate: gtk::ComboBoxText,
-    pub(crate) light_mode: gtk::ComboBoxText,
-    pub(crate) light_colors: gtk::ComboBoxText,
-    pub(crate) prehung: gtk::ComboBoxText,
-    pub(crate) color: gtk::ColorButton,
-    /// The swatch on *Custom tinsel* (`#tswatch`): the custom colour.
+    pub(crate) spin: Latch,
+    pub(crate) lights: Latch,
+    pub(crate) strung: Latch,
+    pub(crate) tinsel: Latch,
+    pub(crate) icicles: Latch,
+    pub(crate) sky_events: Latch,
+    pub(crate) sky_rate: Rc<Choice>,
+    pub(crate) light_mode: Rc<Choice>,
+    pub(crate) light_colors: Rc<Choice>,
+    pub(crate) prehung: Rc<Choice>,
+    /// Opens the colour chooser for the custom tinsel colour.
+    pub(crate) color: Key,
+    /// The swatch on it (`#tswatch`): the custom colour.
     pub(crate) tswatch: Swatch,
-    pub(crate) brushes: Vec<gtk::ToggleButton>,
-    pub(crate) auto: gtk::Button,
-    pub(crate) clear: gtk::Button,
-    pub(crate) undo: gtk::Button,
-    pub(crate) clear_strands: gtk::Button,
+    /// The tinsel in the custom colour, on the brush's key and on the pre-hung colour's.
+    custom_pics: [gtk::Image; 2],
+    pub(crate) brushes: Vec<Latch>,
+    pub(crate) auto: Key,
+    /// *Take all down*, and after it *Put it all back*.
+    pub(crate) clear: Key,
+    pub(crate) undo: Key,
+    pub(crate) clear_strands: Key,
+}
+
+/// The drawer with the brushes in it.
+const STRINGS_DRAWER: usize = 1;
+
+/// What *Take all down* took down, until the tree is edited again: *Put it all back* hangs exactly these.
+struct Packed {
+    ornaments: Vec<Ornament>,
+    strands: Strands,
+}
+
+/// The painted strands, as far as telling whether one was added or taken off: how many, and the last one's id.
+type Strands = (usize, u32);
+
+fn strands_of(e: &Engine) -> Strands {
+    (e.strands().len(), e.strands().last().map_or(0, |s| s.id))
 }
 
 /// A weak-capturing signal handler: it does nothing once the decorator is gone, and (unlike a strong capture) it
@@ -445,11 +434,15 @@ pub struct Panel {
     messy_pending: Cell<bool>,
     /// The state the widgets last showed.
     last_state: RefCell<Option<State>>,
+    packed: RefCell<Option<Packed>>,
+    /// Glyphs for the custom colour's pictures.
+    tile_atlas: RefCell<Atlas>,
 }
 
 impl Panel {
     pub fn new(env: PanelEnv) -> Rc<Panel> {
-        let (ui, handles, widget) = build_panel();
+        let mut tile_atlas = Atlas::new(crate::preview::TILE_CELL.0, crate::preview::TILE_CELL.1);
+        let (ui, handles, widget) = build_panel(&env.engine.borrow(), &mut tile_atlas);
         let panel = Rc::new(Panel {
             env,
             widget,
@@ -460,10 +453,13 @@ impl Panel {
             messy_wait: Cell::new(0),
             messy_pending: Cell::new(false),
             last_state: RefCell::new(None),
+            packed: RefCell::new(None),
+            tile_atlas: RefCell::new(tile_atlas),
         });
         panel.connect();
         panel.sync_if_changed();
         panel.show_play_label();
+        panel.ui.drawers.open(Some(0));
         panel
     }
 
@@ -476,82 +472,66 @@ impl Panel {
     }
 }
 
-fn heading(text: &str) -> gtk::Label {
-    let l = gtk::Label::new(Some(text));
-    l.set_xalign(0.0);
-    l.style_context().add_class("heading");
-    l
-}
-
-fn section(title: &str) -> gtk::Box {
-    let b = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    b.style_context().add_class("section");
-    b.add(&heading(title));
-    b
-}
-
-/// `label | widget | value`.
-fn row(label: &str, widget: &impl IsA<gtk::Widget>, value: Option<&gtk::Label>) -> gtk::Box {
-    let b = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let l = gtk::Label::new(Some(label));
-    l.set_xalign(0.0);
-    l.set_width_chars(10);
-    l.style_context().add_class("muted");
-    b.pack_start(&l, false, false, 0);
-    b.pack_start(widget, true, true, 0);
-    if let Some(v) = value {
-        b.pack_start(v, false, false, 0);
-    }
-    b
-}
-
-fn slider_row(label: &str, s: &Slider) -> gtk::Box {
-    row(label, &s.scale, Some(&s.value))
-}
-
-/// Buttons in `per_line` equal columns.
-fn grid(widgets: &[&gtk::Widget], per_line: usize) -> gtk::Grid {
-    let g = gtk::Grid::new();
-    g.set_column_homogeneous(true);
-    g.set_row_spacing(6);
-    g.set_column_spacing(6);
-    for (i, w) in widgets.iter().enumerate() {
-        g.attach(*w, (i % per_line) as i32, (i / per_line) as i32, 1, 1);
-    }
-    g
-}
-
-fn combo(items: &[(&str, &str)]) -> gtk::ComboBoxText {
-    let c = gtk::ComboBoxText::new();
-    for (id, label) in items {
-        c.append(Some(id), label);
-    }
-    c.set_hexpand(true);
-    c
-}
-
-fn toggle(label: &str) -> gtk::ToggleButton {
-    gtk::ToggleButton::with_label(label)
-}
-
-/// A muted note under a section's controls (`.small`).
-fn small(text: &str) -> gtk::Label {
-    let l = gtk::Label::new(Some(text));
-    l.set_xalign(0.0);
+fn hint(text: &str) -> gtk::Label {
+    let l = label(text, "hint");
     l.set_line_wrap(true);
-    l.set_max_width_chars(40);
-    l.style_context().add_class("small");
+    // as narrow as it likes: the panel's width decides where it wraps
+    l.set_width_chars(1);
+    l.set_max_width_chars(1);
+    l.set_hexpand(true);
     l
 }
 
-/// The largest a chip's picture is drawn (the page draws it the chip's width, and as tall as that makes it).
-const CHIP_PIC_W: f64 = 56.0;
-const CHIP_PIC_H: f64 = 56.0;
+/// A name above its choices.
+fn group(name: &str, choices: &impl IsA<gtk::Widget>) -> gtk::Box {
+    let b = gtk::Box::new(gtk::Orientation::Vertical, 5);
+    b.add(&label(name, "caption"));
+    b.add(choices);
+    b
+}
+
+fn choice(items: &[(&str, &str)], per_line: usize) -> Rc<Choice> {
+    let latches = items
+        .iter()
+        .map(|(id, name)| (id.to_string(), Latch::new(name)))
+        .collect();
+    Choice::new(latches, per_line, 6)
+}
+
+fn pack_rgb([r, g, b]: [f64; 3]) -> u32 {
+    let ch = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    (ch(r) << 16) | (ch(g) << 8) | ch(b)
+}
+
+/// The picture of tinsel in `color` (a preset, `classic`, or `custom`).
+fn tinsel_surface(engine: &Engine, atlas: &mut Atlas, color: &str) -> Option<cairo::ImageSurface> {
+    let one = |c| pack_rgb(engine.tinsel_rgb(c));
+    let colors = match color {
+        "classic" => vec![one("gold"), one("silver")],
+        c => vec![one(c)],
+    };
+    let s = crate::preview::tinsel_tile(atlas, &colors).surface()?;
+    s.set_device_scale(2.0, 2.0);
+    Some(s)
+}
+
+fn tinsel_image(engine: &Engine, atlas: &mut Atlas, color: &str) -> gtk::Image {
+    let i = gtk::Image::from_surface(tinsel_surface(engine, atlas, color).as_deref());
+    i.set_size_request(stitch::PIC_W, stitch::PIC_H);
+    i
+}
+
+/// The largest a chip's picture is drawn.
+const CHIP_PIC_W: i32 = 56;
+const CHIP_PIC_H: i32 = 36;
 
 /// The palette chips (`buildPalette`): each ornament's preview, painted at the page's 9 × 15 px cell with a fixed
 /// bauble radius of 1.9 (the candy cane with a heavier pen), above its name.
 fn palette_chips() -> Vec<PaletteChip> {
-    let mut atlas = render::Atlas::new(9.0, 15.0);
+    let mut atlas = Atlas::new(9.0, 15.0);
+    let scale = gdk::Display::default()
+        .and_then(|d| d.primary_monitor().or_else(|| d.monitor(0)))
+        .map_or(1, |m| m.scale_factor().max(1));
     PALETTE
         .iter()
         .map(|item| {
@@ -561,27 +541,36 @@ fn palette_chips() -> Vec<PaletteChip> {
             }
             let cells = engine::ornaments::preview_ornament(&spec);
             let pic = crate::preview::paint(&cells, &mut atlas, 9, 15.0, item.kind == OrnType::Cane);
-            let image = match pic.fitted(CHIP_PIC_W, CHIP_PIC_H) {
-                Some(surface) => gtk::Image::from_surface(Some(&surface)),
-                None => gtk::Image::new(),
-            };
-            image.set_size_request(-1, CHIP_PIC_H as i32);
+            let surface = pic.fitted(f64::from(CHIP_PIC_W * scale), f64::from(CHIP_PIC_H * scale));
+            if let Some(s) = &surface {
+                s.set_device_scale(f64::from(scale), f64::from(scale));
+            }
+            let image = gtk::Image::from_surface(surface.as_deref());
+            image.set_size_request(-1, CHIP_PIC_H);
+            class(&image, "pic");
             let label = gtk::Label::new(Some(item.label));
-            let inner = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            let inner = gtk::Box::new(gtk::Orientation::Vertical, 0);
             inner.pack_start(&image, true, true, 0);
             inner.pack_start(&label, false, false, 0);
             let button = gtk::Button::new();
             button.add(&inner);
-            button.style_context().add_class("chip");
-            button.set_tooltip_text(Some(&format!(
+            class(&button, "chip");
+            let what = format!(
                 "Hang a {}",
                 if item.kind == OrnType::Bauble {
                     format!("{} bauble", item.label)
                 } else {
                     item.label.to_string()
                 }
-            )));
-            PaletteChip { item: *item, button }
+            );
+            button.set_tooltip_text(Some(&what));
+            describe(&button, &what);
+            PaletteChip {
+                item: *item,
+                button,
+                picture: image,
+                hung: Rc::default(),
+            }
         })
         .collect()
 }
@@ -624,172 +613,245 @@ fn fmt_speed(v: f64) -> String {
     s.strip_suffix('0').map_or(s.clone(), str::to_string)
 }
 
-/// Build the right-hand side: the header and the scrolled panel with all sections of `page.html`'s `<aside>`.
-fn build_panel() -> (Controls, PanelHandles, gtk::Box) {
-    // ---- Decorate
+/// The gift tag: the selected ornament's name, its colours, *Remove* and *Done*.
+struct Tag {
+    revealer: gtk::Revealer,
+    name: gtk::Label,
+    colours: Rc<Choice>,
+    remove: Key,
+    done: Key,
+}
+
+fn build_tag() -> Tag {
+    let name = label("", "selname");
+    let remove = Key::small("Remove");
+    let done = Key::small("Done");
+    class(&*done, "quiet");
+    let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let hole = hbox(0, "hole");
+    hole.set_valign(gtk::Align::Center);
+    top.pack_start(&hole, false, false, 0);
+    top.pack_start(&name, true, true, 0);
+    top.pack_start(&*remove, false, false, 0);
+    top.pack_start(&*done, false, false, 0);
+    let swatches = ORN_COLOR_NAMES
+        .iter()
+        .map(|c| {
+            // the square of the chosen colour is smaller, in a wide frame (`style.css`); the others fill the key
+            let sw = Swatch::new(14, 14);
+            if let Some([r, g, b]) = engine::consts::orn_color(c) {
+                sw.set((r, g, b));
+            }
+            (c.to_string(), Latch::swatch(c, &sw.area))
+        })
+        .collect();
+    let colours = Choice::new(swatches, ORN_COLOR_NAMES.len(), 2);
+    class(&colours.widget, "indent");
+    let note = hint("Drag it to move it. Delete removes it, Esc lets go.");
+    class(&note, "indent");
+    let tag = vbox(5, "tag");
+    tag.add(&top);
+    tag.add(&colours.widget);
+    tag.add(&note);
+    // slides up from behind the chest's foot
+    let revealer = gtk::Revealer::new();
+    revealer.set_transition_type(gtk::RevealerTransitionType::SlideUp);
+    revealer.set_transition_duration(300);
+    revealer.add(&tag);
+    Tag {
+        revealer,
+        name,
+        colours,
+        remove,
+        done,
+    }
+}
+
+/// Build the chest: head, drawers, tag and foot.
+fn build_panel(engine: &Engine, atlas: &mut Atlas) -> (Controls, PanelHandles, gtk::Box) {
+    // ---- Ornaments
     let bauble_size = Slider::new(0.8, 4.0, 0.1, 1, fmt_size);
     bauble_size.set(2.2);
     let palette = palette_chips();
     let chips: Vec<&gtk::Widget> = palette.iter().map(|c| c.button.upcast_ref()).collect();
-    let auto = gtk::Button::with_label("Decorate for me");
-    let clear = gtk::Button::with_label("Take all down");
+    let ornaments = Drawer::new(
+        "Ornaments",
+        &stitch::BAUBLE,
+        &[
+            bauble_size.row("Bauble size").upcast_ref(),
+            grid(&chips, 4, 6).upcast_ref(),
+            hint("Drag one onto a branch, or press to hang it.").upcast_ref(),
+        ],
+    );
 
-    let selbox = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    selbox.style_context().add_class("section");
-    selbox.add(&heading("Selected"));
-    let selname = gtk::Label::new(None);
-    selname.set_xalign(0.0);
-    let selcol = gtk::ComboBoxText::new();
-    for c in ORN_COLOR_NAMES {
-        selcol.append(Some(c), c);
-    }
-    selcol.set_hexpand(true);
-    let selrm = gtk::Button::with_label("Remove");
-    let seldone = gtk::Button::with_label("Done");
-    selbox.add(&selname);
-    selbox.add(&row("Colour", &selcol, None));
-    selbox.add(&grid(&[selrm.upcast_ref(), seldone.upcast_ref()], 2));
-    selbox.add(&small("Drag it to move it. Delete removes it, Esc lets go."));
-    // hidden until an ornament is selected; its contents are shown now, so showing the box shows them
-    selbox.show_all();
-    selbox.set_no_show_all(true);
-    selbox.hide();
-
-    let decorate = section("Decorate");
-    decorate.add(&slider_row("Bauble size", &bauble_size));
-    decorate.add(&grid(&chips, 4));
-    decorate.add(&small(
-        "Drag onto a branch, or press one to hang it somewhere on the front of the tree.",
-    ));
-    decorate.add(&grid(&[auto.upcast_ref(), clear.upcast_ref()], 2));
-
-    // ---- Tinsel & lights brushes
-    let tswatch = Swatch::new(11);
-    let brushes: Vec<gtk::ToggleButton> = BRUSHES
+    // ---- Tinsel & strings: the brushes
+    let custom_pics = [
+        tinsel_image(engine, atlas, "custom"),
+        tinsel_image(engine, atlas, "custom"),
+    ];
+    let brushes: Vec<Latch> = BRUSHES
         .iter()
-        .enumerate()
-        .map(|(k, (label, ..))| {
-            if k != CUSTOM_BRUSH {
-                return toggle(label);
-            }
-            // *Custom tinsel* shows its colour (`#tswatch`)
-            let b = gtk::ToggleButton::new();
-            let inner = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            inner.set_halign(gtk::Align::Center);
-            inner.pack_start(&tswatch.area, false, false, 0);
-            inner.pack_start(&gtk::Label::new(Some(label)), false, false, 0);
-            b.add(&inner);
-            b
+        .map(|(name, full, kind, color)| match (kind, *color) {
+            (StrandKind::Lights, _) => Latch::tile(name, full, &stitch::bulbs(LIGHT_COLORS[0].4)),
+            (_, "custom") => Latch::tile(name, full, &custom_pics[0]),
+            (_, c) => Latch::tile(name, full, &tinsel_image(engine, atlas, c)),
         })
         .collect();
-    let color = gtk::ColorButton::with_rgba(&gdk::RGBA::parse("#4fc3ff").unwrap_or(gdk::RGBA::WHITE));
-    color.style_context().add_class("colorbtn");
-    color.set_halign(gtk::Align::Start);
+    let tswatch = Swatch::new(14, 13);
+    let frame = hbox(0, "swatch");
+    frame.set_valign(gtk::Align::Center);
+    frame.add(&tswatch.area);
+    let color = Key::with_picture("Custom colour", Some(&frame));
+    class(&*color, "small");
+    color.set_tooltip_text(Some("Pick the colour of the custom tinsel"));
     let recent = RecentColors::new();
-    let color_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    color_row.pack_start(&color, false, false, 0);
-    color_row.pack_start(&recent.widget, true, true, 0);
-    let twidth = Slider::new(1.0, 5.0, 1.0, 0, fmt_width);
+    let colours = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    colours.pack_start(&*color, false, false, 0);
+    colours.pack_start(&recent.widget, true, true, 0);
+    let twidth = Slider::new(1.0, 5.0, 1.0, 0, fmt_width).with_detents(1, 5);
     let turn_speed = Slider::new(0.2, 2.0, 0.05, 2, fmt_speed);
     turn_speed.set(0.8);
-    let undo = gtk::Button::with_label("Undo strand");
-    let clear_strands = gtk::Button::with_label("Remove painted");
-    let brush_section = section("Tinsel & lights brushes");
+    let undo = Key::small("Undo strand");
+    let clear_strands = Key::small("Remove painted");
     let brush_widgets: Vec<&gtk::Widget> = brushes.iter().map(|b| b.upcast_ref()).collect();
-    brush_section.add(&grid(&brush_widgets, 3));
-    brush_section.add(&row("Custom colour", &color_row, None));
-    brush_section.add(&small(
-        "Pick one, then press and hold on the tree. It turns while you hold; move up or down to wind the strand around it.",
-    ));
-    brush_section.add(&slider_row("Tinsel width", &twidth));
-    brush_section.add(&slider_row("Turn speed", &turn_speed));
-    brush_section.add(&grid(&[undo.upcast_ref(), clear_strands.upcast_ref()], 2));
-
-    // ---- Turn
-    let yaw = Slider::new(0.0, 360.0, 1.0, 0, fmt_degrees);
-    let spin = toggle("Spin slowly");
-    let turn = section("Turn");
-    turn.add(&slider_row("Turn", &yaw));
-    turn.add(&grid(&[spin.upcast_ref()], 1));
-
-    // ---- Sky
-    let snow = Slider::new(0.0, 100.0, 1.0, 0, fmt_percent);
-    let sky_events = toggle("Auto sky events");
-    let sky_rate = combo(&SKY_RATES.map(|(id, label, _)| (id, label)));
-    let sky = section("Sky");
-    sky.add(&slider_row("Snowfall", &snow));
-    sky.add(&grid(&[sky_events.upcast_ref()], 1));
-    sky.add(&row("How often", &sky_rate, None));
+    let strings = Drawer::new(
+        "Tinsel & strings",
+        &stitch::WREATH,
+        &[
+            grid(&brush_widgets, 5, 6).upcast_ref(),
+            hint(
+                "Pick one, then press and hold on the tree. It turns while you hold; move up or down to wind the strand.",
+            )
+            .upcast_ref(),
+            colours.upcast_ref(),
+            twidth.row("Tinsel width").upcast_ref(),
+            turn_speed.row("Turn speed").upcast_ref(),
+            grid(&[undo.upcast_ref(), clear_strands.upcast_ref()], 2, 6).upcast_ref(),
+        ],
+    );
 
     // ---- Lights
-    let lights = toggle("Lights on");
-    let strung = toggle("Pre-strung lights");
-    let light_mode = combo(&LIGHT_MODES.map(|(id, label, _)| (id, label)));
-    let light_colors = combo(&LIGHT_COLORS.map(|(id, label, _)| (id, label)));
+    let lights = Latch::new("Lights on");
+    let strung = Latch::new("Pre-strung lights");
+    let light_mode = choice(&LIGHT_MODES.map(|(id, name, _)| (id, name)), 3);
+    let light_colors = Choice::new(
+        LIGHT_COLORS
+            .iter()
+            .map(|(id, name, full, _, bulbs)| (id.to_string(), Latch::tile(name, full, &stitch::bulbs(*bulbs))))
+            .collect(),
+        4,
+        6,
+    );
     let bright = Slider::new(0.2, 1.6, 0.05, 2, fmt_brightness);
-    let lights_section = section("Lights");
-    lights_section.add(&grid(&[lights.upcast_ref(), strung.upcast_ref()], 2));
-    lights_section.add(&row("Pattern", &light_mode, None));
-    lights_section.add(&row("Colours", &light_colors, None));
-    lights_section.add(&slider_row("Brightness", &bright));
+    let lights_drawer = Drawer::new(
+        "Lights",
+        &stitch::BULB,
+        &[
+            grid(&[lights.upcast_ref(), strung.upcast_ref()], 2, 6).upcast_ref(),
+            group("Pattern", &light_mode.widget).upcast_ref(),
+            group("Colours", &light_colors.widget).upcast_ref(),
+            bright.row("Brightness").upcast_ref(),
+        ],
+    );
 
     // ---- Tree
+    let yaw = Slider::new(0.0, 360.0, 1.0, 0, fmt_degrees);
+    let spin = Latch::new("Spin slowly");
     let messy = Slider::new(0.0, 100.0, 1.0, 0, fmt_percent);
-    let prehung = combo(&PREHUNG);
-    let tinsel = toggle("Pre-hung tinsel");
-    let icicles = toggle("Icicles");
-    let tree = section("Tree");
-    tree.add(&slider_row("Tidy \u{2194} wild", &messy));
-    tree.add(&row("Pre-hung colour", &prehung, None));
-    tree.add(&grid(&[tinsel.upcast_ref(), icicles.upcast_ref()], 2));
+    let tinsel = Latch::new("Pre-hung tinsel");
+    let icicles = Latch::new("Icicles");
+    let prehung = Choice::new(
+        PREHUNG
+            .iter()
+            .map(|(id, name, full)| {
+                let latch = match *id {
+                    "custom" => Latch::tile(name, full, &custom_pics[1]),
+                    c => Latch::tile(name, full, &tinsel_image(engine, atlas, c)),
+                };
+                (id.to_string(), latch)
+            })
+            .collect(),
+        5,
+        6,
+    );
+    let tree = Drawer::new(
+        "Tree",
+        &stitch::TREE,
+        &[
+            yaw.row("Turn").upcast_ref(),
+            spin.upcast_ref(),
+            messy.row("Tidy \u{2194} wild").upcast_ref(),
+            grid(&[tinsel.upcast_ref(), icicles.upcast_ref()], 2, 6).upcast_ref(),
+            group("Pre-hung colour", &prehung.widget).upcast_ref(),
+        ],
+    );
 
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    body.style_context().add_class("panel-body");
-    body.add(&selbox);
-    for s in [&decorate, &brush_section, &turn, &sky, &lights_section, &tree] {
-        body.add(s);
-    }
-    let scroller = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
-    scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-    scroller.set_shadow_type(gtk::ShadowType::None);
-    scroller.style_context().add_class("panel");
-    scroller.add(&body);
+    // ---- Snow & sky
+    let snow = Slider::new(0.0, 100.0, 1.0, 0, fmt_percent);
+    let sky_events = Latch::new("Auto sky events");
+    let sky_rate = choice(&SKY_RATES.map(|(id, name, _)| (id, name)), 3);
+    let sky = Drawer::new(
+        "Snow & sky",
+        &stitch::FLAKE,
+        &[
+            snow.row("Snowfall").upcast_ref(),
+            sky_events.upcast_ref(),
+            group("How often", &sky_rate.widget).upcast_ref(),
+        ],
+    );
+    let drawers = Drawers::new(vec![ornaments, strings, lights_drawer, tree, sky]);
 
-    // ---- header: the title and Play / Pause stay in view above the scrolling sections
-    let title = gtk::Label::new(None);
-    title.set_markup("Christmas tree <span foreground=\"#f3c94f\">decorator</span>");
-    title.set_xalign(0.0);
-    title.style_context().add_class("title");
-    let play = gtk::Button::with_label("Pause");
-    let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    header.set_margin_start(8);
-    header.set_margin_end(12);
-    header.set_margin_top(10);
-    header.set_margin_bottom(6);
-    header.pack_start(&title, true, true, 0);
-    header.pack_start(&play, false, false, 0);
+    // ---- the head: the title and Play / Pause stay in view above the drawers
+    let play_icon = PlayIcon::new();
+    let play = Key::with_picture("Pause", Some(&play_icon.area));
+    class(&*play, "small");
+    play.set_valign(gtk::Align::Center);
+    let head = hbox(8, "cornice");
+    head.pack_start(&label("Christmas tree decorator", "title"), true, true, 0);
+    head.pack_start(&*play, false, false, 0);
+    let band = Band::new();
+    let band_box = vbox(0, "band");
+    band_box.add(&band.area);
 
-    let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    panel.set_size_request(PANEL_W, -1);
-    panel.pack_start(&header, false, false, 0);
-    panel.pack_start(&scroller, true, true, 0);
+    // ---- the foot: the two keys for the whole tree
+    let auto = Key::new("Decorate for me");
+    class(&*auto, "brass");
+    let clear = Key::new("Take all down");
+    let foot = gtk::Grid::new();
+    class(&foot, "plinth");
+    foot.set_column_homogeneous(true);
+    foot.set_column_spacing(8);
+    foot.attach(&*auto, 0, 0, 5, 1);
+    foot.attach(&*clear, 5, 0, 4, 1);
+
+    let tag = build_tag();
+    let chest = vbox(0, "chest");
+    chest.set_size_request(PANEL_W, -1);
+    chest.pack_start(&head, false, false, 0);
+    chest.pack_start(&band_box, false, false, 0);
+    chest.pack_start(&drawers.scroller, true, true, 0);
+    chest.pack_start(&tag.revealer, false, false, 0);
+    chest.pack_start(&foot, false, false, 0);
 
     let handles = PanelHandles {
         palette,
         bauble_size: bauble_size.scale.clone(),
-        selbox,
-        selname,
-        selcol,
-        selrm,
-        seldone,
+        selbox: tag.revealer,
+        selname: tag.name,
+        selcol: tag.colours,
+        selrm: (*tag.remove).clone(),
+        seldone: (*tag.done).clone(),
         turn_speed: turn_speed.scale.clone(),
         brush: Rc::new(BrushSlot::default()),
-        auto: auto.clone(),
-        clear: clear.clone(),
+        auto: (*auto).clone(),
+        clear: (*clear).clone(),
         recent,
     };
     let ui = Controls {
         play,
+        play_icon,
+        band,
+        drawers,
         snow,
         bright,
         yaw,
@@ -807,13 +869,14 @@ fn build_panel() -> (Controls, PanelHandles, gtk::Box) {
         prehung,
         color,
         tswatch,
+        custom_pics,
         brushes,
         auto,
         clear,
         undo,
         clear_strands,
     };
-    (ui, handles, panel)
+    (ui, handles, chest)
 }
 
 /// The state-backed toggle buttons.
@@ -827,6 +890,16 @@ enum Flag {
 }
 
 impl Flag {
+    fn latch(self, ui: &Controls) -> &Latch {
+        match self {
+            Flag::Lights => &ui.lights,
+            Flag::Strung => &ui.strung,
+            Flag::Tinsel => &ui.tinsel,
+            Flag::Icicles => &ui.icicles,
+            Flag::SkyEvents => &ui.sky_events,
+        }
+    }
+
     fn patch(self, on: bool) -> StatePatch {
         let mut p = StatePatch::default();
         match self {
@@ -881,55 +954,41 @@ impl Panel {
                 }
             }));
         }
-        // ---- toggles
-        for (button, flag) in [
+        // ---- latches
+        for (latch, flag) in [
             (&ui.lights, Flag::Lights),
             (&ui.strung, Flag::Strung),
             (&ui.tinsel, Flag::Tinsel),
             (&ui.icicles, Flag::Icicles),
             (&ui.sky_events, Flag::SkyEvents),
         ] {
-            button.connect_toggled(cb!(self, |i, b| {
-                if matches!(flag, Flag::Lights) {
-                    b.set_label(if b.is_active() { "Lights on" } else { "Lights off" });
+            latch.connect_toggled(cb!(self, |i, b| {
+                if i.syncing.get() {
+                    return;
                 }
                 i.apply_if_user(|| flag.patch(b.is_active()));
+                flag.latch(&i.ui).light();
+                i.show_words(i.env.engine.borrow().state());
             }));
         }
         ui.spin.connect_toggled(cb!(self, |i, b| i.on_spin(b.is_active())));
         // ---- choices
-        ui.sky_rate.connect_changed(cb!(self, |i, c| {
-            let rate = c
-                .active_id()
-                .and_then(|id| SKY_RATES.iter().find(|r| r.0 == id))
-                .map(|r| r.2);
-            i.apply_if_user(|| StatePatch {
-                sky_rate: rate,
+        ui.sky_rate
+            .connect_changed(cb!(self, |i, id| i.apply_if_user(|| StatePatch {
+                sky_rate: SKY_RATES.iter().find(|r| r.0 == id).map(|r| r.2),
                 ..StatePatch::default()
-            });
-        }));
-        ui.light_mode.connect_changed(cb!(self, |i, c| {
-            let mode = c
-                .active_id()
-                .and_then(|id| LIGHT_MODES.iter().find(|r| r.0 == id))
-                .map(|r| r.2);
-            i.apply_if_user(|| StatePatch {
-                light_mode: mode,
+            })));
+        ui.light_mode
+            .connect_changed(cb!(self, |i, id| i.apply_if_user(|| StatePatch {
+                light_mode: LIGHT_MODES.iter().find(|r| r.0 == id).map(|r| r.2),
                 ..StatePatch::default()
-            });
-        }));
-        ui.light_colors.connect_changed(cb!(self, |i, c| {
-            let col = c
-                .active_id()
-                .and_then(|id| LIGHT_COLORS.iter().find(|r| r.0 == id))
-                .map(|r| r.2);
-            i.apply_if_user(|| StatePatch {
-                light_colors: col,
+            })));
+        ui.light_colors
+            .connect_changed(cb!(self, |i, id| i.apply_if_user(|| StatePatch {
+                light_colors: LIGHT_COLORS.iter().find(|r| r.0 == id).map(|r| r.3),
                 ..StatePatch::default()
-            });
-        }));
-        ui.prehung.connect_changed(cb!(self, |i, c| {
-            let Some(id) = c.active_id() else { return };
+            })));
+        ui.prehung.connect_changed(cb!(self, |i, id| {
             // "Custom colour" hangs the custom tinsel colour (`page.html:351`)
             let value = if id == "custom" {
                 i.env.engine.borrow().state().tinsel_color.clone()
@@ -941,12 +1000,7 @@ impl Panel {
                 ..StatePatch::default()
             });
         }));
-        // a picked colour is used at once, and kept with the recent ones (`page.html:348-349`: `input`, `change`)
-        ui.color.connect_color_set(cb!(self, |i, b| {
-            i.on_custom_color(&hex_of(&b.rgba()));
-            let hex = i.env.engine.borrow().state().tinsel_color.clone();
-            i.handles.recent.add(&hex);
-        }));
+        ui.color.connect_clicked(cb!(self, |i| i.choose_color()));
         {
             let w = Rc::downgrade(self);
             *self.handles.recent.on_pick.borrow_mut() = Some(Rc::new(move |hex: &str| {
@@ -957,7 +1011,7 @@ impl Panel {
         }
         // ---- brushes: one at a time, pressing the pressed one lets go (`setTool`); the buttons follow the slot
         for (idx, button) in ui.brushes.iter().enumerate() {
-            button.connect_toggled(cb!(self, |i, b| i.on_brush(idx, b)));
+            button.connect_toggled(cb!(self, |i, _b| i.on_brush(idx)));
         }
         {
             let w = Rc::downgrade(self);
@@ -967,29 +1021,135 @@ impl Panel {
                 }
             });
         }
-        // ---- buttons
+        {
+            // the brush goes back into its drawer
+            let w = Rc::downgrade(self);
+            ui.drawers.connect_open(move |out| {
+                if let (Some(i), true) = (w.upgrade(), out != Some(STRINGS_DRAWER)) {
+                    i.handles.brush.set(None);
+                }
+            });
+        }
+        // ---- keys
         ui.auto.connect_clicked(cb!(self, |i| {
             i.env.engine.borrow_mut().auto_decorate(0);
             i.changed();
+            let n = i.env.engine.borrow().ornaments().len();
+            i.ui.auto.tell(&format!("Hung {n} ornaments"), 1500);
+            i.ui.auto.shine();
+            i.ui.band.sweep(true);
         }));
         ui.clear.connect_clicked(cb!(self, |i| {
-            i.env.engine.borrow_mut().clear_ornaments();
-            i.changed();
+            if i.ui.clear.is_answering() {
+                return; // the second press of a double click
+            }
+            i.sync_edits(); // an edit since the last tick has ended the offer to put it all back
+            if i.packed.borrow().is_some() {
+                i.put_back();
+            } else {
+                i.take_down();
+            }
         }));
         ui.undo.connect_clicked(cb!(self, |i| {
             i.env.engine.borrow_mut().undo_strand();
+            i.ui.undo.tell("Undone", 900);
             i.changed();
         }));
         ui.clear_strands.connect_clicked(cb!(self, |i| {
             i.env.engine.borrow_mut().clear_strands();
+            i.ui.clear_strands.tell("Removed", 900);
             i.changed();
         }));
         ui.play
             .connect_clicked(cb!(self, |i| i.set_playing(i.env.paused.get())));
     }
 
+    /// *Take all down*: every ornament, kept for *Put it all back*.
+    fn take_down(&self) {
+        {
+            let mut e = self.env.engine.borrow_mut();
+            let ornaments = e.ornaments().to_vec();
+            if ornaments.is_empty() {
+                return;
+            }
+            e.clear_ornaments();
+            *self.packed.borrow_mut() = Some(Packed {
+                ornaments,
+                strands: strands_of(&e),
+            });
+        }
+        self.ui.clear.tell("Packed away", 1300);
+        self.ui.clear.hold();
+        self.ui.band.sweep(false);
+        self.changed();
+    }
+
+    /// *Put it all back*: the ornaments *Take all down* took, as they were.
+    fn put_back(&self) {
+        let Some(p) = self.packed.borrow_mut().take() else {
+            return;
+        };
+        {
+            let mut e = self.env.engine.borrow_mut();
+            for o in p.ornaments {
+                e.restore_ornament(o);
+            }
+        }
+        self.ui.clear.tell("All back up", 1300);
+        self.ui.band.sweep(true);
+        self.changed();
+    }
+
+    /// Follow the edits of the tree that are not in its [`State`]: a key with nothing to do is off, and the offer to put
+    /// it all back ends with the next ornament hung or strand painted or removed.
+    fn sync_edits(&self) {
+        let (bare, strands) = {
+            let e = self.env.engine.borrow();
+            (e.ornaments().is_empty(), strands_of(&e))
+        };
+        let over = |p: &Packed| !bare || p.strands != strands;
+        if self.packed.borrow().as_ref().is_some_and(over) {
+            self.packed.borrow_mut().take();
+        }
+        let ui = &self.ui;
+        match self.packed.borrow().as_ref() {
+            Some(_) => ui.clear.set("Put it all back", true),
+            None => ui.clear.set("Take all down", !bare),
+        }
+        ui.undo.set("Undo strand", strands.0 > 0);
+        ui.clear_strands.set("Remove painted", strands.0 > 0);
+    }
+
+    /// *Custom colour*: GTK's own colour chooser over the window. The colour picked is used at once, and kept with the
+    /// recent ones (`page.html:348-349`: `input`, `change`).
+    fn choose_color(self: &Rc<Self>) {
+        let parent = self.widget.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok());
+        let dialog = gtk::ColorChooserDialog::new(Some("Custom tinsel colour"), parent.as_ref());
+        dialog.set_use_alpha(false);
+        dialog.set_modal(true);
+        dialog.set_destroy_with_parent(true);
+        if let Ok(c) = gdk::RGBA::parse(self.env.engine.borrow().state().tinsel_color.as_str()) {
+            dialog.set_rgba(&c);
+        }
+        let w = Rc::downgrade(self);
+        dialog.connect_response(move |d, r| {
+            if let (gtk::ResponseType::Ok, Some(i)) = (r, w.upgrade()) {
+                i.on_color_picked(&hex_of(&d.rgba()));
+            }
+            d.close();
+        });
+        dialog.show();
+    }
+
+    fn on_color_picked(&self, hex: &str) {
+        self.on_custom_color(hex);
+        let hex = self.env.engine.borrow().state().tinsel_color.clone();
+        self.handles.recent.add(&hex);
+    }
+
     /// A setting was changed by the user (or the engine): save it and draw it.
     fn changed(&self) {
+        self.sync_edits();
         self.env.saver.touch();
         (self.env.invalidate)();
     }
@@ -1054,9 +1214,9 @@ impl Panel {
     }
 
     fn show_play_label(&self) {
-        self.ui
-            .play
-            .set_label(if self.env.paused.get() { "Play" } else { "Pause" });
+        let playing = !self.env.paused.get();
+        self.ui.play.set(if playing { "Pause" } else { "Play" }, true);
+        self.ui.play_icon.set_playing(playing);
     }
 
     /// *Spin slowly* (`page.html:230-234`): on starts it (and plays); off is `stopSpin`.
@@ -1075,6 +1235,7 @@ impl Panel {
         } else {
             self.stop_spin();
         }
+        self.ui.spin.light();
         self.changed();
     }
 
@@ -1108,17 +1269,19 @@ impl Panel {
         self.ui.brushes[CUSTOM_BRUSH].set_active(true);
     }
 
-    fn on_brush(&self, idx: usize, button: &gtk::ToggleButton) {
+    fn on_brush(&self, idx: usize) {
         if self.syncing.get() {
             return;
         }
         let this = Brush {
-            kind: BRUSHES[idx].1,
-            color: BRUSHES[idx].2,
+            kind: BRUSHES[idx].2,
+            color: BRUSHES[idx].3,
         };
+        let button = &self.ui.brushes[idx];
         let slot = &self.handles.brush;
         if button.is_active() {
             slot.set(Some(this));
+            button.light();
         } else if slot.get().as_ref() == Some(&this) {
             slot.set(None);
         }
@@ -1127,7 +1290,7 @@ impl Panel {
     /// Press the button of `brush` and let go of the others (the slot changed, from here or from the tree view).
     fn show_brush(&self, brush: Option<&Brush>) {
         let was = self.syncing.replace(true);
-        for (b, (_, kind, color)) in self.ui.brushes.iter().zip(BRUSHES) {
+        for (b, (_, _, kind, color)) in self.ui.brushes.iter().zip(BRUSHES) {
             b.set_active(brush.is_some_and(|x| x.kind == kind && x.color == color));
         }
         self.syncing.set(was);
@@ -1154,13 +1317,12 @@ impl Panel {
         ] {
             button.set_active(on);
         }
-        ui.lights.set_label(if s.lights { "Lights on" } else { "Lights off" });
         ui.sky_rate
             .set_active_id(SKY_RATES.iter().find(|r| r.2 == s.sky_rate).map(|r| r.0));
         ui.light_mode
             .set_active_id(LIGHT_MODES.iter().find(|r| r.2 == s.light_mode).map(|r| r.0));
         ui.light_colors
-            .set_active_id(LIGHT_COLORS.iter().find(|r| r.2 == s.light_colors).map(|r| r.0));
+            .set_active_id(LIGHT_COLORS.iter().find(|r| r.3 == s.light_colors).map(|r| r.0));
         // `page.html:226`: a preset, else "Custom colour"
         let prehung = PREHUNG
             .iter()
@@ -1168,11 +1330,23 @@ impl Panel {
             .find(|id| *id != "custom" && *id == s.prehung_color)
             .unwrap_or("custom");
         ui.prehung.set_active_id(Some(prehung));
-        if let Ok(c) = gdk::RGBA::parse(s.tinsel_color.as_str()) {
-            ui.color.set_rgba(&c);
-        }
         ui.tswatch.set_hex(&s.tinsel_color);
         self.syncing.set(false);
+        self.show_words(s);
+        if self.last_state.borrow().as_ref().map(|l| &l.tinsel_color) != Some(&s.tinsel_color) {
+            let e = self.env.engine.borrow();
+            let pic = tinsel_surface(&e, &mut self.tile_atlas.borrow_mut(), "custom");
+            for image in &ui.custom_pics {
+                image.set_from_surface(pic.as_deref());
+            }
+        }
+    }
+
+    /// What follows from the latches: *Lights on* says so, and *How often* is off without the sky events.
+    fn show_words(&self, s: &State) {
+        let ui = &self.ui;
+        ui.lights.set_text(if s.lights { "Lights on" } else { "Lights off" });
+        ui.sky_rate.widget.set_sensitive(s.sky_events);
     }
 
     /// Follow the engine when its state is not what the widgets showed last.
@@ -1182,6 +1356,7 @@ impl Panel {
             self.sync(&now);
             *self.last_state.borrow_mut() = Some(now);
         }
+        self.sync_edits();
     }
 }
 
@@ -1293,7 +1468,7 @@ mod tests {
                 button.set_active(!before);
                 assert_eq!(get(engine.borrow().state()), !before);
             }
-            assert_eq!(ui.lights.label().as_deref(), Some("Lights off"));
+            assert_eq!(ui.lights.text(), "Lights off");
 
             // Custom colour: the tinsel colour, and the pre-hung tinsel when it is "Custom colour"
             ui.prehung.set_active_id(Some("custom"));
@@ -1305,7 +1480,7 @@ mod tests {
                 ui.brushes[CUSTOM_BRUSH].is_active(),
                 "picking a colour selects the custom brush"
             );
-            // the state keeps a custom pre-hung colour, and the combo shows it as "Custom colour"
+            // the state keeps a custom pre-hung colour, and the choice shows it as "Custom colour"
             d.panel.sync_if_changed();
             assert_eq!(ui.prehung.active_id().as_deref(), Some("custom"));
             assert!(saver.is_dirty());
@@ -1401,7 +1576,7 @@ mod tests {
             );
             assert!(d.panel.ui.brushes[CUSTOM_BRUSH].is_active());
             d.panel.sync_if_changed();
-            assert_eq!(d.panel.ui.tswatch.rgb.get(), (0.0, 0.0, 9.0 / 255.0));
+            assert_eq!(d.panel.ui.tswatch.color(), (0.0, 0.0, 9.0 / 255.0));
         });
     }
 
@@ -1440,6 +1615,232 @@ mod tests {
             ui.clear.clicked();
             assert!(engine.borrow().ornaments().is_empty());
             assert!(saver.is_dirty());
+        });
+    }
+
+    /// *Take all down*, then the same key puts exactly those ornaments back, in their order.
+    #[test]
+    fn take_all_down_can_be_put_back() {
+        on_gtk_thread(|| {
+            let fx = Fixture::new("putback");
+            let engine = fx.engine.clone();
+            engine.borrow_mut().auto_decorate(0);
+            let d = Harness::new(&fx);
+            let ui = &d.panel.ui;
+            let before = serde_json::to_string(engine.borrow().ornaments()).expect("json");
+            ui.clear.clicked();
+            assert!(engine.borrow().ornaments().is_empty());
+            assert_eq!(ui.clear.text(), "Packed away");
+            ui.clear.clicked();
+            assert!(
+                engine.borrow().ornaments().is_empty(),
+                "the second press of a double click does nothing"
+            );
+            pump(Duration::from_millis(1500));
+            assert_eq!(ui.clear.text(), "Put it all back");
+            assert!(ui.clear.is_sensitive());
+            // a setting is not an edit of the tree
+            ui.snow.scale.set_value(5.0);
+            d.panel.sync_if_changed();
+            fx.saver.flush();
+            ui.clear.clicked();
+            let after = serde_json::to_string(engine.borrow().ornaments()).expect("json");
+            assert_eq!(after, before, "the same ornaments, ids and order");
+            assert!(fx.saver.is_dirty());
+            pump(Duration::from_millis(1500));
+            assert_eq!(ui.clear.text(), "Take all down");
+        });
+    }
+
+    /// The offer to put it all back ends with the next edit: an ornament hung, a strand painted, or *Decorate for
+    /// me*.
+    #[test]
+    fn an_edit_ends_the_offer() {
+        on_gtk_thread(|| {
+            let fx = Fixture::new("offer");
+            let engine = fx.engine.clone();
+            let d = Harness::new(&fx);
+            let ui = &d.panel.ui;
+            let edits: [&dyn Fn(); 3] = [
+                &|| {
+                    let o = d.panel.packed.borrow().as_ref().expect("packed").ornaments[0].clone();
+                    engine.borrow_mut().restore_ornament(o);
+                },
+                &|| {
+                    engine.borrow_mut().begin_strand(StrandKind::Tinsel, "gold", None);
+                },
+                &|| ui.auto.clicked(),
+            ];
+            for (k, edit) in edits.iter().enumerate() {
+                engine.borrow_mut().auto_decorate(0);
+                pump(Duration::from_millis(1400)); // the key has answered the last press
+                ui.clear.clicked();
+                assert!(d.panel.packed.borrow().is_some(), "edit {k}");
+                edit();
+                d.panel.sync_if_changed();
+                assert!(d.panel.packed.borrow().is_none(), "edit {k} ends the offer");
+            }
+        });
+    }
+
+    /// A key that would do nothing is off, and comes back with something to do.
+    #[test]
+    fn keys_with_nothing_to_do_are_off() {
+        on_gtk_thread(|| {
+            let fx = Fixture::new("off");
+            let engine = fx.engine.clone();
+            let d = Harness::new(&fx);
+            let ui = &d.panel.ui;
+            for k in [&ui.clear, &ui.undo, &ui.clear_strands] {
+                assert!(!k.is_sensitive(), "{}", k.text());
+            }
+            let id = engine.borrow_mut().begin_strand(StrandKind::Lights, "", None);
+            engine.borrow_mut().auto_decorate(0);
+            d.panel.sync_if_changed();
+            for k in [&ui.clear, &ui.undo, &ui.clear_strands] {
+                assert!(k.is_sensitive(), "{}", k.text());
+            }
+            engine.borrow_mut().end_strand(id);
+            ui.undo.clicked();
+            assert_eq!(ui.undo.text(), "Undone");
+            assert!(ui.undo.is_sensitive(), "it answers first");
+            assert!(!ui.clear_strands.is_sensitive());
+            pump(Duration::from_millis(1000));
+            assert_eq!(ui.undo.text(), "Undo strand");
+            assert!(!ui.undo.is_sensitive());
+            // *How often* only means something with the sky events on
+            assert!(ui.sky_rate.widget.is_sensitive());
+            ui.sky_events.set_active(false);
+            assert!(!ui.sky_rate.widget.is_sensitive());
+        });
+    }
+
+    /// One drawer is out at a time; its front and its lip push it in; the brush goes back with the drawer it is from.
+    #[test]
+    fn one_drawer_at_a_time() {
+        on_gtk_thread(|| {
+            let fx = Fixture::new("drawers");
+            let d = Harness::new(&fx);
+            let ds = &d.panel.ui.drawers;
+            let shown = || -> Vec<bool> { ds.list.iter().map(|x| x.revealer.reveals_child()).collect() };
+            assert_eq!(ds.is_out(), Some(0), "the ornaments are out at first");
+            assert_eq!(shown(), [true, false, false, false, false]);
+            ds.list[STRINGS_DRAWER].front.clicked();
+            assert_eq!(shown(), [false, true, false, false, false]);
+            d.panel.ui.brushes[2].set_active(true);
+            ds.list[2].front.clicked();
+            assert_eq!(shown(), [false, false, true, false, false]);
+            assert_eq!(d.panel.handles().brush.get(), None, "the brush is put away");
+            assert!(!d.panel.ui.brushes[2].is_active());
+            ds.list[2].lip.clicked();
+            assert_eq!(ds.is_out(), None);
+            ds.list[4].front.clicked();
+            ds.list[4].front.clicked();
+            assert_eq!(shown(), [false; 5]);
+        });
+    }
+
+    /// Exactly one key of a choice is down, whatever is pressed, and pressing it again changes nothing.
+    #[test]
+    fn a_choice_always_has_one() {
+        on_gtk_thread(|| {
+            let fx = Fixture::new("choice");
+            let d = Harness::new(&fx);
+            let modes = &d.panel.ui.light_mode;
+            let heard = Rc::new(Cell::new(0));
+            let h = heard.clone();
+            modes.connect_changed(move |_| h.set(h.get() + 1));
+            let down = || {
+                LIGHT_MODES
+                    .iter()
+                    .map(|m| m.0)
+                    .filter(|id| modes.latch(id).is_active())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(down(), ["mixed"]);
+            modes.latch("chase").clicked();
+            assert_eq!((down(), heard.get()), (vec!["chase"], 1));
+            assert_eq!(fx.engine.borrow().state().light_mode, LightMode::Chase);
+            modes.latch("chase").clicked();
+            assert_eq!(
+                (down(), heard.get()),
+                (vec!["chase"], 1),
+                "pressed again, it stays down"
+            );
+        });
+    }
+
+    /// In a window (off screen): *Decorate for me* sweeps the band once and answers in words; then no timer, tick or
+    /// style class is left, so nothing repaints. Without the system's animations there is no sweep, only the words.
+    #[test]
+    fn feedback_is_one_shot_and_follows_the_animation_setting() {
+        on_gtk_thread(|| {
+            let fx = Fixture::new("oneshot");
+            let d = Harness::new(&fx);
+            let ui = &d.panel.ui;
+            let win = gtk::OffscreenWindow::new();
+            win.add(d.panel.widget());
+            win.show_all();
+            pump(Duration::from_millis(700));
+            ui.auto.clicked();
+            assert!(ui.band.is_sweeping());
+            assert_eq!(ui.auto.text(), "Hung 64 ornaments");
+            pump(Duration::from_millis(2200));
+            assert!(!ui.band.is_sweeping());
+            assert_eq!(ui.auto.text(), "Decorate for me");
+            let classes = ui.auto.style_context().list_classes();
+            for c in ["said", "done", "held"] {
+                assert!(!classes.iter().any(|x| x == c), "{c} is still on");
+            }
+            let drawn = Rc::new(Cell::new(0));
+            let n = drawn.clone();
+            d.panel.widget().connect_draw(move |_, _| {
+                n.set(n.get() + 1);
+                glib::Propagation::Proceed
+            });
+            for _ in 0..20 {
+                d.panel.sync_if_changed(); // the decorator's ticks
+                pump(Duration::from_millis(20));
+            }
+            assert_eq!(drawn.get(), 0, "nothing is drawn at rest");
+
+            let settings = win.settings().expect("settings");
+            settings.set_gtk_enable_animations(false);
+            ui.auto.clicked();
+            assert!(!ui.band.is_sweeping());
+            assert_eq!(ui.auto.text(), "Hung 64 ornaments");
+            settings.set_gtk_enable_animations(true);
+            // SAFETY: the window is not used after this
+            unsafe { win.destroy() };
+        });
+    }
+
+    /// The value lights up for the user's changes, not for the program's, and the width slider knows its detent.
+    #[test]
+    fn sliders_answer_the_user_only() {
+        on_gtk_thread(|| {
+            let fx = Fixture::new("live");
+            let d = Harness::new(&fx);
+            let ui = &d.panel.ui;
+            let live = |s: &Slider| s.value.style_context().has_class("live");
+            patch(
+                &fx.engine,
+                StatePatch {
+                    snow: Some(0.1),
+                    tinsel_width: Some(4.0),
+                    ..StatePatch::default()
+                },
+            );
+            d.panel.sync_if_changed();
+            assert_eq!((ui.snow.value.text().as_str(), live(&ui.snow)), ("10%", false));
+            let at: Vec<_> = (1..=5)
+                .filter(|k| ui.twidth.scale.style_context().has_class(&format!("at{k}")))
+                .collect();
+            assert_eq!(at, [4]);
+            ui.snow.scale.set_value(20.0);
+            assert!(live(&ui.snow));
+            pump(Duration::from_millis(900));
+            assert!(!live(&ui.snow));
         });
     }
 
@@ -1559,16 +1960,16 @@ mod tests {
             let fx = Fixture::new("pause");
             let d = Harness::new(&fx);
             assert!(!d.paused.get());
-            assert_eq!(d.panel.ui.play.label().as_deref(), Some("Pause"));
+            assert_eq!(d.panel.ui.play.text(), "Pause");
             d.panel.ui.play.clicked();
             assert!(d.paused.get());
-            assert_eq!(d.panel.ui.play.label().as_deref(), Some("Play"));
+            assert_eq!(d.panel.ui.play.text(), "Play");
             assert!(d.invalidated.get() > 0, "the view is told");
             d.panel.ui.play.clicked();
             assert!(!d.paused.get());
             // a panel built while paused shows Play
             let again = Harness::with_paused(&fx, true);
-            assert_eq!(again.panel.ui.play.label().as_deref(), Some("Play"));
+            assert_eq!(again.panel.ui.play.text(), "Play");
         });
     }
 }

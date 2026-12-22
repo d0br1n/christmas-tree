@@ -3,7 +3,7 @@
 //!
 //! - **Palette:** a chip pressed and released hangs its ornament somewhere on the front (`placeSomewhere`); dragged, it
 //!   carries a ghost of the ornament, and over the tree the snap outline shows where it would hang (`snapPreview`).
-//! - **Ornaments:** hovering highlights one; a click selects it (the panel's *Selected* box: Colour, Remove, Done;
+//! - **Ornaments:** hovering highlights one; a click selects it (the panel's gift tag: its colours, Remove, Done;
 //!   Delete removes it, Esc lets go); dragging lifts it off and carries it like a palette ornament.
 //! - **Brushes:** with a tinsel or light-string brush the brush cursor (`Ui.brush`) follows the pointer; pressing paints
 //!   a strand while the tree turns under it at *Turn speed*.
@@ -91,6 +91,15 @@ pub fn name_of(o: &Ornament) -> String {
     } else {
         name.to_string()
     }
+}
+
+/// The name on the selected ornament's tag: [`name_of`] with a capital.
+fn tag_name(o: &Ornament) -> String {
+    let mut name = name_of(o);
+    if let Some(first) = name.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    name
 }
 
 /// The spec that hangs another one like `o` (`page.html:391`).
@@ -245,6 +254,8 @@ pub struct TreeView {
     closed: Cell<bool>,
     /// A chip drag has begun: the click that may follow it places nothing (`dragMoved`).
     chip_dragged: Cell<bool>,
+    /// The palette chip the carried ornament came from.
+    from_chip: Cell<Option<usize>>,
 }
 
 /// A weak-capturing handler (as `panel.rs`'s): no reference cycle between the widgets and the view. Once the view is
@@ -304,6 +315,7 @@ impl TreeView {
             syncing: Cell::new(false),
             closed: Cell::new(false),
             chip_dragged: Cell::new(false),
+            from_chip: Cell::new(None),
         });
         view.connect_area();
         view.connect_panel();
@@ -461,20 +473,20 @@ impl TreeView {
 
     // ------------------------------------------------------------------------------------------------ selection
 
-    /// `select(id)`: highlight the ornament and show it in the *Selected* box (0, or an id that is gone, lets go).
+    /// `select(id)`: highlight the ornament and show it on the panel's gift tag (0, or an id that is gone, lets go).
     pub fn select(&self, id: u32) {
         let it = self.engine.borrow().ornaments().iter().find(|o| o.id == id).cloned();
         self.selected.set(it.as_ref().map_or(0, |o| o.id));
         let h = &self.handles;
         match it {
             Some(o) => {
-                h.selname.set_text(&name_of(&o));
+                h.selname.set_text(&tag_name(&o));
                 let was = self.syncing.replace(true);
                 h.selcol.set_active_id(Some(&o.color));
                 self.syncing.set(was);
-                h.selbox.show();
+                h.selbox.set_reveal_child(true);
             }
-            None => h.selbox.hide(),
+            None => h.selbox.set_reveal_child(false),
         }
         self.dirty.set(true);
     }
@@ -496,10 +508,15 @@ impl TreeView {
         );
         if ok {
             if let Some(o) = self.engine.borrow().ornaments().iter().find(|o| o.id == id) {
-                self.handles.selname.set_text(&name_of(o));
+                self.handles.selname.set_text(&tag_name(o));
             }
             self.changed();
         }
+    }
+
+    /// *Remove* and *Done* put the tag away with the focus in it: the tree takes it, and with it Delete and Esc.
+    fn focus_tree(&self) {
+        self.area.grab_focus();
     }
 
     /// *Remove*, Delete: take the selected ornament off.
@@ -620,6 +637,9 @@ impl TreeView {
         }
         if let Some(id) = id {
             self.select(id);
+            if let Some(k) = self.from_chip.take() {
+                self.handles.palette[k].hung();
+            }
         }
         id.is_some()
     }
@@ -639,6 +659,7 @@ impl TreeView {
 
     /// The drag is over, however it ended.
     pub fn dnd_end(&self) {
+        self.from_chip.set(None);
         self.dnd_failed(false);
         self.update_pointer();
     }
@@ -1050,18 +1071,19 @@ impl TreeView {
     fn connect_panel(self: &Rc<Self>) {
         let h = &self.handles;
         let targets = [gtk::TargetEntry::new(DND_TARGET, gtk::TargetFlags::SAME_APP, 0)];
-        for chip in &h.palette {
+        for (k, chip) in h.palette.iter().enumerate() {
             let item = chip.item;
             let b = &chip.button;
             b.drag_source_set(gdk::ModifierType::BUTTON1_MASK, &targets, gdk::DragAction::COPY);
             b.connect_clicked(weak!(self, |v, _b| {
-                if !v.chip_dragged.replace(false) {
-                    v.place_somewhere(&item.spec(v.bauble_size()));
+                if !v.chip_dragged.replace(false) && v.place_somewhere(&item.spec(v.bauble_size())) {
+                    v.handles.palette[k].hung();
                 }
             }));
             b.connect_drag_begin(weak!(self, |v, _b, ctx: &gdk::DragContext| {
                 v.chip_drag_began();
                 v.begin_palette_drag(item.spec(v.bauble_size()));
+                v.from_chip.set(Some(k));
                 v.set_drag_icon(ctx);
             }));
             b.connect_drag_failed(
@@ -1078,9 +1100,15 @@ impl TreeView {
                 });
             }));
         }
-        h.selcol.connect_changed(weak!(self, |v, _c| v.recolour()));
-        h.selrm.connect_clicked(weak!(self, |v, _b| v.remove_selected()));
-        h.seldone.connect_clicked(weak!(self, |v, _b| v.select(0)));
+        h.selcol.connect_changed(weak!(self, |v, _c: &str| v.recolour()));
+        h.selrm.connect_clicked(weak!(self, |v, _b| {
+            v.remove_selected();
+            v.focus_tree();
+        }));
+        h.seldone.connect_clicked(weak!(self, |v, _b| {
+            v.select(0);
+            v.focus_tree();
+        }));
         // connected after the panel's own handlers, so these run once the tree has changed
         h.auto.connect_clicked(weak!(self, |v, _b| v.select(0)));
         h.clear.connect_clicked(weak!(self, |v, _b| v.select(0)));
@@ -1210,7 +1238,7 @@ mod tests {
             h.view.press(x, y, 10);
             h.view.release(x, y);
             assert_eq!(h.view.selected(), id);
-            assert!(hd.selbox.get_visible(), "the Selected box shows");
+            assert!(hd.selbox.reveals_child(), "the tag shows");
             let o = fx
                 .engine
                 .borrow()
@@ -1219,7 +1247,7 @@ mod tests {
                 .find(|o| o.id == id)
                 .cloned()
                 .expect("it");
-            assert_eq!(hd.selname.text(), name_of(&o));
+            assert_eq!(hd.selname.text().to_lowercase(), name_of(&o));
             assert_eq!(hd.selcol.active_id().as_deref(), Some(o.color.as_str()));
             assert!(!fx.saver.is_dirty(), "selecting is not a change");
             let other = if o.color == "teal" { "ice" } else { "teal" };
@@ -1236,7 +1264,7 @@ mod tests {
             hd.selrm.clicked();
             assert!(fx.engine.borrow().ornaments().iter().all(|o| o.id != id));
             assert_eq!(h.view.selected(), 0);
-            assert!(!hd.selbox.get_visible());
+            assert!(!hd.selbox.reveals_child());
         });
     }
 
@@ -1277,7 +1305,7 @@ mod tests {
                 }
                 button.clicked();
                 assert_eq!(h.view.selected(), 0);
-                assert!(!h.panel.handles().selbox.get_visible());
+                assert!(!h.panel.handles().selbox.reveals_child());
             }
         });
     }

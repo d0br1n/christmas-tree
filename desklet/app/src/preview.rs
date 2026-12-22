@@ -107,6 +107,43 @@ pub fn paint(cells: &[PreviewCell], atlas: &mut Atlas, cw: u32, ch: f64, heavy: 
     }
 }
 
+/// The cell the tinsel tile's glyphs are drawn at: twice its size on screen.
+pub const TILE_CELL: (f64, f64) = (12.0, 22.0);
+
+/// A piece of tinsel in the tree's own glyphs, for the panel's brush and colour keys: two sagging rows, their pairs of
+/// glyphs cycling through `colors`. 88 × 40 px, to be shown at half that size; `atlas` is built for [`TILE_CELL`].
+pub fn tinsel_tile(atlas: &mut Atlas, colors: &[u32]) -> Preview {
+    const GLYPHS: [char; 7] = ['*', '%', '#', '*', '%', '#', '*'];
+    let (w, h) = (88usize, 40usize);
+    let mut argb = vec![0u32; w * h];
+    for row in 0..2usize {
+        for i in 0..GLYPHS.len() {
+            let m = atlas.get(GLYPHS[(i + row * 2) % GLYPHS.len()], true, 1.0, 0);
+            let sag = (i as f64 / 6.0 * std::f64::consts::PI).sin() * 8.0;
+            let x0 = 2 + i as i32 * 12 + m.ox;
+            let y0 = (12.0 * row as f64 + sag).round() as i32 + m.oy - 1;
+            let rgb = colors[(i / 2) % colors.len()] & 0xff_ffff;
+            for (k, a) in m.a.iter().enumerate() {
+                let (x, y) = (x0 + (k as u32 % m.w) as i32, y0 + (k as u32 / m.w) as i32);
+                if (0..w as i32).contains(&x) && (0..h as i32).contains(&y) {
+                    let i = y as usize * w + x as usize;
+                    argb[i] = over(
+                        argb[i],
+                        rgb,
+                        (f64::from(*a) / 200.0).min(1.0) * if row == 0 { 1.0 } else { 0.6 },
+                    );
+                }
+            }
+        }
+    }
+    Preview {
+        w,
+        h,
+        argb,
+        hot: (0.0, 0.0),
+    }
+}
+
 impl Preview {
     /// The picture as a Cairo ARGB32 surface (it owns a copy of the pixels).
     pub fn surface(&self) -> Option<cairo::ImageSurface> {
@@ -200,6 +237,16 @@ mod tests {
             ink(&thin),
             ink(&heavy)
         );
+    }
+
+    #[test]
+    fn tinsel_tile_has_its_colours() {
+        let mut atlas = Atlas::new(TILE_CELL.0, TILE_CELL.1);
+        let p = tinsel_tile(&mut atlas, &[0xff0000, 0x0000ff]);
+        assert_eq!((p.w, p.h), (88, 40));
+        // premultiplied: the red (or blue) of a pixel is its coverage
+        let inked = |shift: u32| p.argb.iter().filter(|&&px| (px >> shift) & 255 > 128).count();
+        assert!(inked(16) > 50 && inked(0) > 50, "{} red, {} blue", inked(16), inked(0));
     }
 
     #[test]

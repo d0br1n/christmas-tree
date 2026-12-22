@@ -1,178 +1,357 @@
-/* The decorator window: a night-blue panel, rounded chips and buttons (8 px), display headings.
-   Loaded for that window only (see `decorator::install_style`). Colours follow xl/page.html. */
+/* The decorator window: a red-lacquered chest of decorations beside the tree (`panel.rs`, `panel/parts.rs`).
 
-window.xmas-deco {
-  background-color: #0b0f1c;
-  color: #e9edf7;
+   Three colours, one per material, in light and dark for the bevels: red lacquer (the chest), green felt and enamel (in
+   the drawers), brass (what is gripped, and what is on). Everything else is snow, bone or ink.
+
+   Presses move nothing around them: what a key loses in padding it gains in margin. Animations run once. Loaded while
+   the window is open only (see `decorator::install_style`); all rules are for what is inside `.xmas-chest-ui`, so title
+   bars and dialogs keep the system's look. */
+
+@define-color red #a11d24;
+@define-color red_warm #b0242b;
+@define-color red_hi #c6434a;
+@define-color red_edge #741318;
+@define-color red_lo #5f0f14;
+@define-color red_deep #38080b;
+@define-color red_deeper #450b0f;
+@define-color green #1c4937;
+@define-color green_top #357a5e;
+@define-color green_warm #2e6b52;
+@define-color green_hi #28614a;
+@define-color green_lo #123226;
+@define-color green_deep #0b2219;
+@define-color gold #e0a83a;
+@define-color gold_warm #eab34a;
+@define-color gold_hi #f6cb6c;
+@define-color gold_lo #a0731d;
+@define-color gold_deep #6b4c12;
+@define-color gold_halo rgba(224, 168, 58, 0.35);
+@define-color snow #f6f3ed;
+@define-color snow_hi #fffdf8;
+@define-color bone #ebe6dc;
+@define-color bone_edge #b5aea2;
+@define-color sage #c3cac6;
+@define-color ink #1d1918;
+@define-color ink_soft #4d4644;
+@define-color ink_top #6b6361;
+@define-color night #141211;
+@define-color shade_30 rgba(0, 0, 0, 0.3);
+@define-color shade_40 rgba(0, 0, 0, 0.4);
+@define-color shade_50 rgba(0, 0, 0, 0.5);
+
+/* nothing of the system's theme in here */
+.xmas-chest-ui * { all: unset; }
+
+.xmas-chest-ui {
+  background-color: @night;
+  color: @snow;
+  font-family: "Gabarito", "Cantarell", "Segoe UI", "Helvetica Neue", sans-serif;
+  font-weight: 500;
+  font-size: 13px;
+}
+.xmas-chest-ui .stage { padding: 8px; }
+
+/* ---- the chest */
+.xmas-chest-ui .chest { background-color: @red_lo; border-left: 2px solid @red_deep; }
+.xmas-chest-ui .cornice { background-color: @red; padding: 9px 12px 7px 14px; box-shadow: inset 0 2px 0 @red_hi; }
+.xmas-chest-ui .title { font-weight: 800; font-size: 19px; letter-spacing: 0.2px; }
+.xmas-chest-ui .band { background-color: @red; border-bottom: 4px solid @red_deep; padding: 0 0 7px 0; }
+.xmas-chest-ui .drawers { padding: 7px 8px 6px 8px; }
+.xmas-chest-ui .plinth {
+  background-color: @red;
+  border-top: 4px solid @red_deep;
+  padding: 9px 10px 11px 10px;
+  box-shadow: inset 0 2px 0 @red_hi;
 }
 
-window.xmas-deco .stage {
-  background-color: #0d1428;
-  border: 1px solid #1d2745;
-  border-radius: 14px;
-  padding: 8px;
-}
-
-window.xmas-deco scrolledwindow.panel {
-  background-color: #0b0f1c;
-  border: none;
-}
-
-window.xmas-deco .panel-body {
-  background-color: #0b0f1c;
-  padding: 4px 12px 12px 8px;
-}
-
-window.xmas-deco .section {
-  border-top: 1px solid #1d2745;
-  padding-top: 12px;
-  margin-top: 4px;
-}
-
-window.xmas-deco .heading {
-  font-family: "Bricolage Grotesque", "DejaVu Sans", sans-serif;
-  font-weight: 700;
-  font-size: 15px;
-  color: #e9edf7;
-  letter-spacing: 0.2px;
-  margin-bottom: 2px;
-}
-
-window.xmas-deco .title {
-  font-family: "Bricolage Grotesque", "DejaVu Sans", sans-serif;
-  font-weight: 700;
-  font-size: 17px;
-  color: #e9edf7;
-}
-
-window.xmas-deco .title-accent {
-  color: #f3c94f;
-}
-
-window.xmas-deco .muted {
-  color: #8c96b4;
-}
-
-window.xmas-deco .value {
-  color: #e9edf7;
-  font-feature-settings: "tnum";
-}
-
-window.xmas-deco .small {
-  color: #8c96b4;
-  font-size: 11px;
-}
-
-window.xmas-deco button,
-window.xmas-deco combobox button.combo {
-  background-image: none;
-  background-color: #1a2140;
-  color: #e9edf7;
-  border: 1px solid #1d2745;
-  border-radius: 8px;
-  padding: 5px 6px;
-  box-shadow: none;
-  text-shadow: none;
-}
-
-window.xmas-deco button:hover,
-window.xmas-deco combobox button.combo:hover {
-  background-color: #1a2140;
-  border-color: #f3c94f;
-  color: #f3c94f;
-}
-
-window.xmas-deco button:checked {
-  background-color: rgba(243, 201, 79, 0.14);
-  border-color: #f3c94f;
-  color: #f3c94f;
-}
-
-window.xmas-deco button:active {
-  background-color: #232c52;
-}
-
-window.xmas-deco button:focus {
-  border-color: #f3c94f;
-}
-
-window.xmas-deco button.chip {
-  padding: 4px 2px;
-  font-size: 10px;
-  color: #8c96b4;
-}
-
-window.xmas-deco button.chip:hover {
-  color: #e9edf7;
-}
-
-window.xmas-deco button.colorbtn {
-  padding: 2px;
-  min-width: 46px;
-}
-
-window.xmas-deco scale trough {
-  background-color: #1a2140;
-  border: none;
-  border-radius: 3px;
-  min-height: 6px;
-}
-
-window.xmas-deco scale highlight {
-  background-color: #f3c94f;
-  border: none;
-  border-radius: 3px;
-}
-
-window.xmas-deco scale slider {
-  background-image: none;
-  background-color: #e9edf7;
-  border: 1px solid #0b0f1c;
-  border-radius: 8px;
-  min-width: 14px;
-  min-height: 14px;
-  box-shadow: none;
-}
-
-window.xmas-deco scale slider:hover,
-window.xmas-deco scale slider:active {
-  background-color: #f3c94f;
-}
-
-window.xmas-deco scrollbar {
-  background-color: transparent;
-  border: none;
-}
-
-window.xmas-deco scrollbar slider {
-  background-color: #1d2745;
-  border-radius: 4px;
-  min-width: 6px;
-  min-height: 24px;
-  border: none;
-}
-
-window.xmas-deco scrollbar slider:hover {
-  background-color: #2c3866;
-}
-
-window.xmas-deco menu,
-window.xmas-deco .popup {
-  background-color: #111a33;
-  color: #e9edf7;
-  border: 1px solid #1d2745;
-  border-radius: 8px;
-}
-
-window.xmas-deco menuitem:hover {
-  background-color: #1a2140;
-  color: #f3c94f;
-}
-
-window.xmas-deco button.swatch-btn {
-  padding: 2px;
-  min-width: 0;
-  min-height: 0;
+/* ---- drawer fronts */
+.xmas-chest-ui .front {
+  background-color: @red;
   border-radius: 5px;
-  border-color: rgba(255, 255, 255, 0.25);
+  padding: 3px 12px 7px 10px;
+  min-height: 36px;
+  box-shadow: inset 0 2px 0 @red_hi, inset 0 -4px 0 @red_edge;
+  transition: background-color 120ms ease-out, box-shadow 120ms ease-out, padding 90ms ease-out;
 }
+.xmas-chest-ui .front:hover { background-color: @red_warm; }
+.xmas-chest-ui .front:active {
+  padding: 5px 12px 5px 10px;
+  box-shadow: inset 0 3px 0 @red_edge, inset 0 -2px 0 @red_edge;
+}
+.xmas-chest-ui .front .name { font-weight: 700; font-size: 17px; letter-spacing: 0.2px; }
+/* pulled out: what is left is the opening in the chest */
+.xmas-chest-ui .front.open {
+  background-color: @red_deep;
+  border-radius: 5px 5px 0 0;
+  box-shadow: inset 0 4px 0 @shade_40, inset 0 -8px 8px -4px @shade_40;
+}
+.xmas-chest-ui .front.open:hover { background-color: @red_deeper; }
+.xmas-chest-ui .front.open .name { color: @gold_hi; }
+.xmas-chest-ui .front.open .knob { opacity: 0; }
+
+.xmas-chest-ui .knob {
+  background-color: @gold;
+  border-radius: 13px;
+  min-width: 26px;
+  min-height: 26px;
+  box-shadow: inset 2px 3px 0 @gold_hi, inset -2px -3px 0 @gold_lo, 0 3px 0 @shade_40;
+  transition: box-shadow 90ms ease-out, margin 90ms ease-out;
+}
+.xmas-chest-ui .front:active .knob {
+  margin: 2px 0 -2px 0;
+  box-shadow: inset 2px 3px 0 @gold_lo, inset -1px -2px 0 @gold, 0 1px 0 @shade_40;
+}
+
+/* the front's top edge, seen from above while the drawer is out */
+.xmas-chest-ui .lip {
+  background-color: @red;
+  border-radius: 0 0 5px 5px;
+  padding: 0 12px 6px 12px;
+  min-height: 14px;
+  box-shadow: inset 0 3px 0 @red_hi, inset 0 -4px 0 @red_edge;
+  transition: background-color 120ms ease-out;
+}
+.xmas-chest-ui .lip:hover { background-color: @red_warm; }
+.xmas-chest-ui .lip .knob { margin: -6px 0 -6px 0; }
+.xmas-chest-ui .lip:active .knob {
+  margin: -4px 0 -8px 0;
+  box-shadow: inset 2px 3px 0 @gold_lo, inset -1px -2px 0 @gold, 0 1px 0 @shade_40;
+}
+
+/* ---- in a drawer: green felt between the drawer's sides */
+.xmas-chest-ui .tray {
+  background-color: @green;
+  border-left: 7px solid @red_edge;
+  border-right: 7px solid @red_edge;
+  padding: 14px 10px 12px 10px;
+  box-shadow: inset 0 12px 10px -6px @shade_50;
+}
+.xmas-chest-ui .tray.arrived { animation: xmas-arrive 200ms ease-out 1; }
+@keyframes xmas-arrive {
+  0% { padding: 14px 10px 12px 10px; }
+  40% { padding: 19px 10px 7px 10px; }
+  100% { padding: 14px 10px 12px 10px; }
+}
+.xmas-chest-ui .hint { font-size: 12px; color: @sage; }
+.xmas-chest-ui .value {
+  font-weight: 700;
+  font-feature-settings: "tnum";
+  border-radius: 4px;
+  padding: 2px 6px;
+  transition: background-color 260ms ease-out, color 260ms ease-out;
+}
+.xmas-chest-ui .value.live { background-color: @snow; color: @ink; transition: none; }
+
+/* ---- keys that do one thing: bone, and one of brass */
+.xmas-chest-ui .key {
+  background-color: @bone;
+  color: @ink;
+  font-weight: 700;
+  font-size: 14px;
+  border-radius: 6px;
+  padding: 7px 6px 12px 6px;
+  box-shadow: inset 0 2px 0 @snow_hi, inset 0 -5px 0 @bone_edge;
+  transition: background-color 120ms ease-out, box-shadow 140ms ease-out, padding 140ms ease-out, margin 140ms ease-out;
+}
+.xmas-chest-ui .key:hover { background-color: @snow_hi; }
+.xmas-chest-ui .key:active,
+.xmas-chest-ui .key.held {
+  margin: 4px 0 0 0;
+  padding: 7px 6px 8px 6px;
+  box-shadow: inset 0 3px 0 @bone_edge, inset 0 -1px 0 @bone_edge;
+  transition: none;
+}
+.xmas-chest-ui .key.small { font-size: 13px; padding: 4px 10px 8px 10px; }
+.xmas-chest-ui .key.small:active { padding: 4px 10px 4px 10px; }
+.xmas-chest-ui .key.brass { background-color: @gold; box-shadow: inset 0 2px 0 @gold_hi, inset 0 -5px 0 @gold_lo; }
+.xmas-chest-ui .key.brass:hover { background-color: @gold_warm; }
+.xmas-chest-ui .key.brass:active { box-shadow: inset 0 3px 0 @gold_lo, inset 0 -1px 0 @gold_lo; }
+.xmas-chest-ui .key.brass.done {
+  background-image: linear-gradient(100deg, transparent 40%, @snow_hi 50%, transparent 60%);
+  background-size: 300% 100%;
+  background-repeat: no-repeat;
+  background-position: -60% 0;
+  animation: xmas-sheen 620ms ease-out 1;
+}
+@keyframes xmas-sheen { from { background-position: 130% 0; } to { background-position: -60% 0; } }
+.xmas-chest-ui .key.said { animation: xmas-said 260ms ease-out 1; }
+.xmas-chest-ui .key.brass.done.said { animation: xmas-sheen 620ms ease-out 1, xmas-said 260ms ease-out 1; }
+@keyframes xmas-said { from { color: transparent; } to { color: @ink; } }
+.xmas-chest-ui .key:disabled {
+  background-color: rgba(0, 0, 0, 0.16);
+  color: #c9bfbd;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+}
+
+/* ---- keys that stay down: green enamel with a lamp; down and lit is on */
+.xmas-chest-ui .latch {
+  background-color: @green_hi;
+  color: @snow;
+  border-radius: 6px;
+  padding: 6px 6px 10px 8px;
+  box-shadow: inset 0 1px 0 @green_top, inset 0 -4px 0 @green_lo;
+  transition: background-color 120ms ease-out, box-shadow 120ms ease-out, padding 120ms ease-out, margin 120ms ease-out;
+}
+.xmas-chest-ui .latch:hover { background-color: @green_warm; }
+.xmas-chest-ui .latch:active {
+  margin: 4px 0 0 0;
+  padding: 6px 6px 6px 8px;
+  box-shadow: inset 0 3px 0 @green_deep;
+  transition: none;
+}
+.xmas-chest-ui .latch:checked {
+  margin: 3px 0 0 0;
+  padding: 6px 6px 7px 8px;
+  background-color: @green_lo;
+  color: @gold_hi;
+  font-weight: 700;
+  box-shadow: inset 0 3px 0 @green_deep, inset 0 0 0 1px @gold_lo;
+}
+.xmas-chest-ui .latch.lit { animation: xmas-lit 420ms ease-out 1; }
+@keyframes xmas-lit {
+  from { box-shadow: inset 0 3px 0 @green_deep, inset 0 0 0 4px @gold_hi; }
+  to { box-shadow: inset 0 3px 0 @green_deep, inset 0 0 0 1px @gold_lo; }
+}
+.xmas-chest-ui .latch:disabled {
+  background-color: @green;
+  color: @sage;
+  box-shadow: inset 0 0 0 1px @green_hi;
+  font-weight: 500;
+}
+.xmas-chest-ui .lamp {
+  min-width: 7px;
+  min-height: 7px;
+  margin: 1px;
+  border: 2px solid @sage;
+  border-radius: 6px;
+  background-color: @green_deep;
+}
+.xmas-chest-ui .latch:checked .lamp {
+  min-width: 7px;
+  min-height: 7px;
+  margin: 0;
+  border: 3px solid @gold;
+  border-radius: 7px;
+  background-color: @snow_hi;
+}
+/* the lamp above, a picture and the name below */
+.xmas-chest-ui .latch.tile { padding: 4px 3px 9px 3px; font-size: 12px; }
+.xmas-chest-ui .latch.tile:active { padding: 4px 3px 5px 3px; }
+.xmas-chest-ui .latch.tile:checked { padding: 4px 3px 6px 3px; }
+
+/* ---- the ornaments' carton: a compartment for each */
+.xmas-chest-ui .chip {
+  background-color: @green_deep;
+  color: @snow;
+  border-radius: 4px;
+  padding: 5px 2px 4px 2px;
+  font-size: 12px;
+  box-shadow: inset 0 4px 4px @shade_50, inset 0 -1px 0 @green_hi;
+  transition: background-color 120ms ease-out, padding 90ms ease-out, box-shadow 120ms ease-out;
+}
+.xmas-chest-ui .chip:hover { background-color: @green_lo; padding: 3px 2px 6px 2px; }
+.xmas-chest-ui .chip:active { padding: 7px 2px 2px 2px; box-shadow: inset 0 7px 6px @shade_50, inset 0 0 0 2px @gold; }
+.xmas-chest-ui .pic.hung { animation: xmas-hung 420ms ease-out 1; }
+@keyframes xmas-hung {
+  0% { opacity: 1; margin: 0 0 0 0; }
+  35% { opacity: 0; margin: -12px 0 12px 0; }
+  36% { opacity: 0; margin: 10px 0 -10px 0; }
+  100% { opacity: 1; margin: 0 0 0 0; }
+}
+
+/* ---- sliders: a brass knob in a groove */
+.xmas-chest-ui scale { min-height: 28px; }
+.xmas-chest-ui trough {
+  background-color: @green_deep;
+  border-radius: 5px;
+  min-height: 10px;
+  box-shadow: inset 0 3px 2px @shade_50, inset 0 -1px 0 @green_hi;
+}
+.xmas-chest-ui highlight {
+  background-color: @gold_lo;
+  border-radius: 5px;
+  min-height: 10px;
+  box-shadow: inset 0 3px 0 @gold_deep;
+}
+.xmas-chest-ui scale slider {
+  background-color: @gold;
+  border-radius: 7px;
+  min-width: 22px;
+  min-height: 24px;
+  margin: -7px 0;
+  /* the ridges */
+  background-image: linear-gradient(to right, @gold_lo 2px, transparent 2px, transparent 4px, @gold_lo 4px, @gold_lo 6px, transparent 6px, transparent 8px, @gold_lo 8px, @gold_lo 10px, transparent 10px);
+  background-size: 10px 9px;
+  background-repeat: no-repeat;
+  background-position: 6px 6px;
+  box-shadow: inset 0 2px 0 @gold_hi, inset 0 -4px 0 @gold_lo, 0 3px 0 @shade_40;
+  transition: box-shadow 120ms ease-out, background-color 120ms ease-out, background-position 120ms ease-out;
+}
+.xmas-chest-ui scale slider:hover { background-color: @gold_warm; }
+.xmas-chest-ui scale slider:active {
+  background-color: @gold_hi;
+  background-position: 6px 8px;
+  box-shadow: inset 0 2px 0 @gold_lo, inset 0 -1px 0 @gold_lo, 0 0 0 4px @gold_halo;
+  transition: none;
+}
+.xmas-chest-ui scale.click slider { animation: xmas-click 160ms ease-out 1; }
+@keyframes xmas-click {
+  from { box-shadow: inset 0 2px 0 @gold_lo, inset 0 -1px 0 @gold_lo, 0 0 0 8px @gold_halo; }
+  to { box-shadow: inset 0 2px 0 @gold_lo, inset 0 -1px 0 @gold_lo, 0 0 0 4px @gold_halo; }
+}
+.xmas-chest-ui scale marks.bottom { margin-top: 8px; margin-bottom: -4px; }
+/* a mark is this box and a line GTK draws over it in `color` */
+.xmas-chest-ui scale indicator { background-color: @sage; color: @sage; min-width: 2px; min-height: 6px; }
+.xmas-chest-ui scale.at1 mark:nth-child(-n+1) indicator,
+.xmas-chest-ui scale.at2 mark:nth-child(-n+2) indicator,
+.xmas-chest-ui scale.at3 mark:nth-child(-n+3) indicator,
+.xmas-chest-ui scale.at4 mark:nth-child(-n+4) indicator,
+.xmas-chest-ui scale.at5 mark:nth-child(-n+5) indicator { background-color: @gold; color: @gold; }
+
+/* ---- colour squares */
+.xmas-chest-ui .swatch { border: 2px solid @green_deep; border-radius: 5px; transition: border-color 90ms ease-out; }
+.xmas-chest-ui .swatch:hover { border-color: @gold_hi; }
+.xmas-chest-ui .swatch:active { border-color: @snow_hi; }
+
+/* ---- the selected ornament's gift tag */
+.xmas-chest-ui .tag {
+  background-color: @bone;
+  color: @ink;
+  border-radius: 14px 5px 5px 14px;
+  margin: 0 8px 7px 8px;
+  padding: 8px 10px 9px 9px;
+  box-shadow: inset 0 2px 0 @snow_hi, inset 0 -3px 0 @bone_edge;
+}
+.xmas-chest-ui .hole {
+  min-width: 9px;
+  min-height: 9px;
+  margin-right: 3px;
+  border: 3px solid @bone_edge;
+  border-radius: 8px;
+  background-color: @red_lo;
+}
+.xmas-chest-ui .tag .indent { margin-left: 24px; }
+.xmas-chest-ui .tag .selname { font-size: 16px; font-weight: 800; }
+.xmas-chest-ui .tag .hint { color: @ink_soft; }
+.xmas-chest-ui .tag .swatch { border-color: @bone_edge; min-width: 18px; min-height: 18px; }
+.xmas-chest-ui .tag .swatch:hover { border-color: @ink_soft; }
+.xmas-chest-ui .tag .swatch:checked { border-color: @ink; background-color: @ink; padding: 2px; min-width: 14px; min-height: 14px; }
+.xmas-chest-ui .tag .key {
+  background-color: @red;
+  color: @snow;
+  box-shadow: inset 0 2px 0 @red_hi, inset 0 -4px 0 @red_edge;
+}
+.xmas-chest-ui .tag .key:hover { background-color: @red_warm; }
+.xmas-chest-ui .tag .key:active { box-shadow: inset 0 3px 0 @red_edge; }
+.xmas-chest-ui .tag .key.quiet { background-color: @ink_soft; box-shadow: inset 0 2px 0 @ink_top, inset 0 -4px 0 @ink; }
+.xmas-chest-ui .tag .key.quiet:active { box-shadow: inset 0 3px 0 @ink; }
+
+/* ---- scrollbars (a window too small for the chest or the tree) */
+.xmas-chest-ui scrollbar slider { min-width: 6px; min-height: 24px; margin: 2px; border-radius: 3px; background-color: @gold_lo; }
+.xmas-chest-ui scrollbar.horizontal slider { min-width: 24px; min-height: 6px; }
+.xmas-chest-ui scrollbar slider:hover { background-color: @gold; }
+
+/* ---- keyboard focus (GTK draws it only while the keyboard is used) */
+.xmas-chest-ui button:focus { outline: 2px solid @snow_hi; outline-offset: 1px; -gtk-outline-radius: 7px; }
+.xmas-chest-ui scale:focus slider { outline: 2px solid @snow_hi; outline-offset: 1px; -gtk-outline-radius: 8px; }
+.xmas-chest-ui .tag button:focus { outline-color: @ink; }
