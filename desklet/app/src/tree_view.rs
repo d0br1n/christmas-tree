@@ -49,9 +49,13 @@ const SNAP_COLOR: u32 = 0xf3c94f;
 const SNAP_ALPHA: f64 = 0.9;
 const SNAP_WIDTH: f64 = 2.0;
 const SNAP_DASH: [f64; 2] = [5.0, 4.0];
-/// The brush cursor's outline sits this far outside the cells the brush paints, as the ornaments' outlines do (a
-/// bell's snap rect is its 5 x 5 cells grown by 0.35 a side).
-const CURSOR_MARGIN: f64 = 0.35;
+/// The band a painted tinsel strand covers at *Tinsel width* 1-5, in rows from the top of the pointer's cell: `(top,
+/// height)`. Measured on painted strands (the ink in three of four columns is no taller; `tinsel_outline_fits_the_strand`
+/// checks it): `brush_profile`'s cells are taller, because a strand leaves many of their fringe glyphs out.
+const TINSEL_BAND: [(f64, f64); 5] = [(0.55, 1.55), (-0.1, 2.9), (-0.55, 3.75), (-0.95, 4.55), (-1.4, 5.4)];
+/// How wide the outline is, in columns, centred on the pointer's cell. A strand is as long as it is painted; this is a
+/// short piece of it, as wide as a small ornament.
+const TINSEL_NIB: f64 = 5.0;
 /// A light string's ring reaches this far beyond its cells (a radius-1 bauble's ring is 2.3 x 1.2 cells).
 const CURSOR_RING_MARGIN: f64 = 0.7;
 /// The cursor outline is redrawn at once when the pointer reaches a new cell, at most this often (about 60 Hz).
@@ -138,32 +142,32 @@ fn snap_style(s: Sprite) -> Sprite {
 }
 
 /// The brush cursor (a decorator-only look the user asked for, instead of `page.html`'s glyph cross-section): an outline
-/// in the snap ring's style around the cells `profile` paints with the pointer on cell `(col, row)`. Tinsel, a band,
-/// gets a rounded rectangle like the glyph ornaments'; the light string, a bulb, gets a ring like a bauble's.
+/// in the snap ring's style of what the brush paints with the pointer on cell `(col, row)`. Tinsel, a band, gets a
+/// rounded rectangle as tall as the painted strand ([`TINSEL_BAND`]); the light string, a bulb, gets a ring like a
+/// bauble's around its cells.
 pub fn brush_outline(profile: &BrushProfile, col: f64, row: f64) -> Vec<Sprite> {
     let Some(first) = profile.cells.first() else {
         return Vec::new();
     };
-    let (mut x0, mut x1, mut y0, mut y1) = (first.dx, first.dx, first.dy, first.dy);
-    for c in &profile.cells {
-        (x0, x1, y0, y1) = (x0.min(c.dx), x1.max(c.dx), y0.min(c.dy), y1.max(c.dy));
-    }
     let (bx, by) = (col.floor(), row.floor());
-    let (w, h) = (f64::from(x1 - x0 + 1), f64::from(y1 - y0 + 1));
-    let (left, top) = (bx + f64::from(x0), by + f64::from(y0));
     let sprite = match profile.kind {
-        StrandKind::Tinsel => Sprite::rect(
-            left - CURSOR_MARGIN,
-            top - CURSOR_MARGIN,
-            w + 2.0 * CURSOR_MARGIN,
-            h + 2.0 * CURSOR_MARGIN,
-        ),
-        StrandKind::Lights => Sprite::ring(
-            left + w / 2.0,
-            top + h / 2.0,
-            w / 2.0 + CURSOR_RING_MARGIN,
-            h / 2.0 + CURSOR_RING_MARGIN,
-        ),
+        StrandKind::Tinsel => {
+            let (top, height) = TINSEL_BAND[usize::from(profile.width.clamp(1, 5)) - 1];
+            Sprite::rect(bx + 0.5 - TINSEL_NIB / 2.0, by + top, TINSEL_NIB, height)
+        }
+        StrandKind::Lights => {
+            let (mut x0, mut x1, mut y0, mut y1) = (first.dx, first.dx, first.dy, first.dy);
+            for c in &profile.cells {
+                (x0, x1, y0, y1) = (x0.min(c.dx), x1.max(c.dx), y0.min(c.dy), y1.max(c.dy));
+            }
+            let (w, h) = (f64::from(x1 - x0 + 1), f64::from(y1 - y0 + 1));
+            Sprite::ring(
+                bx + f64::from(x0) + w / 2.0,
+                by + f64::from(y0) + h / 2.0,
+                w / 2.0 + CURSOR_RING_MARGIN,
+                h / 2.0 + CURSOR_RING_MARGIN,
+            )
+        }
     };
     vec![snap_style(sprite)]
 }
@@ -1319,11 +1323,11 @@ mod tests {
             h.panel.ui.brushes[2].set_active(true); // red tinsel
             assert!(h.view.cursor_outline().is_empty(), "a new brush waits for the pointer");
             h.view.motion(402.0, 401.0, false); // cell (80, 48)
-            let (x, y, w, _, rect) = outline_box(&h.view).expect("the cursor shows");
+            let (x, y, w, bh, rect) = outline_box(&h.view).expect("the cursor shows");
             assert!(rect, "tinsel: a rounded rectangle");
             assert!(
-                x < 80.0 && x + w > 81.0 && y < 48.0,
-                "it encloses the pointer's cell: {x} {y} {w}"
+                x < 80.0 && x + w > 81.0 && y < 49.0 && y + bh > 49.0,
+                "it is on the pointer's cell: {x} {y} {w} {bh}"
             );
             h.view.leave();
             assert!(h.view.cursor_outline().is_empty(), "it leaves with the pointer");
@@ -1358,9 +1362,69 @@ mod tests {
                 let (_, _, bw, bh, _) = outline_box(&h.view).expect("shows");
                 sizes.push(bw * bh);
             }
-            assert!(sizes.windows(2).all(|p| p[1] >= p[0]), "never shrinks: {sizes:?}");
-            assert!(sizes[4] > sizes[0], "width 5 is bigger than width 1: {sizes:?}");
+            assert!(
+                sizes.windows(2).all(|p| p[1] > p[0]),
+                "grows with every step: {sizes:?}"
+            );
         });
+    }
+
+    /// The outline is as tall as the tinsel it paints: at every width, the ink of painted strands (three quarters of
+    /// their columns, `TINSEL_BAND`'s measure) is within half a row of the outline's height.
+    #[test]
+    fn tinsel_outline_fits_the_strand() {
+        let mut r = Renderer::new(crate::desklet::WIN_W, crate::desklet::WIN_H);
+        let w = crate::desklet::WIN_W as usize;
+        for width in 1..=5u8 {
+            let mut heights = Vec::new();
+            for yaw in [0.0, 3.9] {
+                let mut e = Engine::new(EngineOptions {
+                    seed: 2026,
+                    ornaments: 0,
+                });
+                e.set(StatePatch {
+                    sky_events: Some(false),
+                    snow: Some(0.0),
+                    lights: Some(false),
+                    icicles: Some(false),
+                    tinsel: Some(false),
+                    yaw: Some(yaw),
+                    tinsel_width: Some(f64::from(width)),
+                    ..StatePatch::default()
+                });
+                r.draw(&mut e, 17, None, &[]);
+                let bare = r.pixels().to_vec();
+                for row in [35.5, 44.5, 50.5, 57.5, 63.5, 70.5, 76.5] {
+                    let id = e.begin_strand(StrandKind::Tinsel, "gold", None);
+                    for k in 0..12 {
+                        e.extend_strand(id, 71.0 + f64::from(k) * 1.5, row);
+                    }
+                    e.end_strand(id);
+                    r.draw(&mut e, 17, None, &[]);
+                    let px = r.pixels();
+                    let gold = |x: usize, y: usize| {
+                        let sum = |p: u32| ((p >> 16) & 255) + ((p >> 8) & 255);
+                        sum(px[y * w + x]) >= sum(bare[y * w + x]) + 60
+                    };
+                    for col in 73..87 {
+                        let mut ink =
+                            (0..crate::desklet::WIN_H as usize).filter(|&y| (col * 5..col * 5 + 5).any(|x| gold(x, y)));
+                        if let Some(top) = ink.next() {
+                            heights.push(ink.last().unwrap_or(top) + 1 - top);
+                        }
+                    }
+                    e.undo_strand();
+                }
+            }
+            heights.sort_unstable();
+            assert!(heights.len() > 100, "strands show: {}", heights.len());
+            let painted = heights[heights.len() * 3 / 4] as f64 / CELL_H;
+            let outline = TINSEL_BAND[usize::from(width) - 1].1;
+            assert!(
+                (outline - painted).abs() <= 0.5,
+                "width {width}: outline {outline} rows, painted {painted:.2}"
+            );
+        }
     }
 
     /// While the outline shows, no `Ui.brush` cross-section goes into the engine's frame: its cells are those of the
@@ -1400,10 +1464,21 @@ mod tests {
             h.view.motion(400.0, 400.0, false);
             let first = h.view.pixels();
             assert!(first != before, "drawn at once, no tick");
+            // the first draw counts as just done, however slow this machine is
+            let just_drawn = || h.view.cursor_drawn.set(Some(Instant::now() + Duration::from_secs(60)));
+            just_drawn();
             h.view.motion(450.0, 400.0, false);
             assert!(h.view.pixels() == first, "a second move within 16 ms waits");
-            crate::gtk_test::pump(std::time::Duration::from_millis(40));
-            assert!(h.view.pixels() != first, "and is drawn by the short timer");
+            assert!(h.view.cursor_timer.borrow().is_some(), "for a timer");
+            crate::gtk_test::pump(Duration::from_millis(60));
+            assert!(h.view.pixels() != first, "and is drawn by it");
+            assert!(h.view.cursor_timer.borrow().is_none());
+            // closing takes a waiting timer with it
+            just_drawn();
+            h.view.motion(500.0, 400.0, false);
+            assert!(h.view.cursor_timer.borrow().is_some());
+            h.view.release_buffers();
+            assert!(h.view.cursor_timer.borrow().is_none());
         });
     }
 
