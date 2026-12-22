@@ -1,0 +1,121 @@
+name: ci
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # the prebuilt GTK for Windows (https://github.com/wingtk/gvsbuild), pinned by release and checksum
+  GVSBUILD_VERSION: "2026.12.0"
+  GVSBUILD_SHA256: 1539a6210b9b07790087c8075683d4d8d6911cfdee062663e8602e5e2d8f8e36
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-22.04 }
+          - { name: windows-x86_64, os: windows-2025 }
+          - { name: macos-arm64, os: macos-15 }
+          - { name: macos-x86_64, os: macos-15-intel }
+    defaults:
+      run:
+        working-directory: desklet
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: GTK (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy libgtk-3-dev xvfb xauth x11-utils dbus
+
+      - name: GTK (macOS)
+        if: runner.os == 'macOS'
+        run: brew install gtk+3 pkgconf
+
+      - name: GTK download cache (Windows)
+        if: runner.os == 'Windows'
+        id: gtk-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: C:\gtk
+          key: gvsbuild-${{ env.GVSBUILD_SHA256 }}
+
+      - name: GTK download (Windows)
+        if: runner.os == 'Windows' && steps.gtk-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\gtk3.zip"
+          $url = "https://github.com/wingtk/gvsbuild/releases/download/$env:GVSBUILD_VERSION/GTK3_Gvsbuild_$($env:GVSBUILD_VERSION)_x64.zip"
+          curl.exe -sSfL --retry 3 -o $zip $url
+          if ($LASTEXITCODE -ne 0) { throw "download failed" }
+          $sha = (Get-FileHash $zip -Algorithm SHA256).Hash
+          if ($sha -ne $env:GVSBUILD_SHA256) { throw "checksum mismatch: $sha" }
+          7z x $zip -oC:\gtk -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "unzip failed" }
+
+      - name: GTK environment (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "C:\gtk\bin" | Out-File $env:GITHUB_PATH -Append
+          "PKG_CONFIG=C:\gtk\bin\pkg-config.exe" | Out-File $env:GITHUB_ENV -Append
+          "PKG_CONFIG_PATH=C:\gtk\lib\pkgconfig" | Out-File $env:GITHUB_ENV -Append
+          "LIB=C:\gtk\lib;$env:LIB" | Out-File $env:GITHUB_ENV -Append
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desklet
+
+      - name: Versions
+        shell: bash
+        run: |
+          rustc -Vv
+          pkg-config --modversion gtk+-3.0
+
+      - name: Build
+        run: cargo build --release
+
+      - name: Engine and renderer tests (golden fixtures)
+        run: cargo test --release -p engine -p render
+
+      - name: App tests (Linux, under Xvfb)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a dbus-run-session -- cargo test --release -p app -- --nocapture
+
+      - name: App tests (Windows)
+        if: runner.os == 'Windows'
+        run: cargo test --release -p app -- --nocapture
+
+      # Skipped here: the tests that build GTK widgets. Cocoa only runs on the main thread and the test harness runs
+      # GTK on a worker thread (`platform::GTK_TESTS_RUN`), so they print "skipped" and pass. The other app tests run;
+      # the smoke check below covers that the widget and the decorator open.
+      - name: App tests (macOS, without the GTK widget tests)
+        if: runner.os == 'macOS'
+        run: cargo test --release -p app -- --nocapture
+
+      - name: Smoke check (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" dbus-run-session -- ../.github/scripts/smoke.sh target/release/xmas-tree
+
+      - name: Smoke check (macOS)
+        if: runner.os == 'macOS'
+        run: ../.github/scripts/smoke.sh target/release/xmas-tree
+
+      - name: Smoke check (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ../.github/scripts/smoke.ps1 -Bin target\release\xmas-tree.exe
