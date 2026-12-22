@@ -18,10 +18,16 @@ decisions: `docs/superpowers/specs/2026-12-18-cinnamon-desklet-design.md`.
 
 ### What it does
 - **Drag** on the tree to rotate it.
-- **Double-click** opens the **decorator**: a normal window with the tree on the left and a control panel on the
-  right, where you drag ornaments onto the tree, select, recolour and remove them, paint tinsel and light strings
-  while the tree turns, and change the settings (snow, lights, colour scheme, sky events, ...). While it is open
-  the desklet on the desktop is frozen.
+- **Double-click** opens the **decorator**: a normal window with the tree on the left and, on the right, a chest with
+  five drawers, one open at a time:
+  - *Ornaments*: drag one onto a branch, or press it to hang it. Select an ornament on the tree and a tag shows its
+    name, with colours, Remove and Done; drag it to move it.
+  - *Tinsel & strings*: pick a brush, then press and hold on the tree to paint tinsel or a light string while it turns.
+  - *Lights*, *Tree* (turning, tidy or wild, the tinsel it comes with) and *Snow & sky*: the settings.
+
+  *Decorate for me* hangs a new set of ornaments. *Take all down* removes them all, and its button then offers *Put it
+  all back* until you change the ornaments or strands, or close the window. While the decorator is open the desklet on
+  the desktop is frozen.
 - **Right-click** menu: **Decorate…** (opens the decorator), **Spin slowly** (the tree turns by itself; the state
   is saved and restored at login), **Move** (the next drag moves the window) and **Quit**.
 - Only one copy runs: starting `xmas-tree` again tells the running one to open the decorator, then exits.
@@ -55,6 +61,10 @@ save file** `~/.config/xmas-tree/tree.json` (delete it by hand to start again fr
 A plain build without installing: `cd desklet && cargo build --release`, binary at `desklet/target/release/xmas-tree`.
 
 Tests: `cd desklet && cargo test --release` (the render crate's golden test must stay exact).
+
+The decorator's font is Gabarito (SIL OFL 1.1, `desklet/app/fonts/`), built into the binary and used by this program only;
+nothing is installed. On Windows a copy is kept in `%LOCALAPPDATA%\xmas-tree\fonts`. If it cannot be loaded, the system's
+sans-serif font is used.
 
 ### Performance decisions (user decisions, 2026-12-20)
 - **20 updates per second.** The user compared the widget side by side with 10 per second

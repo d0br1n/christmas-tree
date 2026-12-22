@@ -229,6 +229,61 @@ pub fn before_present() {
 
 pub fn release_freed_memory() {}
 
+/// Give Pango `fonts` (file name, contents) for this process, through Core Text, from memory.
+pub fn add_fonts(fonts: &[(&str, &'static [u8])]) -> io::Result<()> {
+    use std::ffi::c_void;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(object: *const c_void);
+    }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGDataProviderCreateWithData(
+            info: *mut c_void,
+            data: *const c_void,
+            size: usize,
+            release: *const c_void,
+        ) -> *const c_void;
+        fn CGFontCreateWithDataProvider(provider: *const c_void) -> *const c_void;
+    }
+    #[link(name = "CoreText", kind = "framework")]
+    unsafe extern "C" {
+        fn CTFontManagerRegisterGraphicsFont(font: *const c_void, error: *mut *const c_void) -> bool;
+    }
+    // libpangocairo (already linked through gtk)
+    unsafe extern "C" {
+        fn pango_cairo_font_map_set_default(map: *mut c_void);
+    }
+
+    for (name, bytes) in fonts {
+        // SAFETY: the bytes are static, so the provider needs no release callback; what is created here is released
+        // here (Core Text keeps its own reference to the font), and a null error pointer means it is not wanted
+        let added = unsafe {
+            let data = CGDataProviderCreateWithData(
+                std::ptr::null_mut(),
+                bytes.as_ptr().cast(),
+                bytes.len(),
+                std::ptr::null(),
+            );
+            let font = CGFontCreateWithDataProvider(data);
+            CFRelease(data);
+            let added = !font.is_null() && CTFontManagerRegisterGraphicsFont(font, std::ptr::null_mut());
+            if !font.is_null() {
+                CFRelease(font);
+            }
+            added
+        };
+        if !added {
+            return Err(io::Error::other(format!("Core Text did not take {name}")));
+        }
+    }
+    // Pango lists the system's fonts once, when a font map is made: the next one, for the widgets made from now on, has
+    // these. SAFETY: null drops this thread's default font map; what still uses it holds its own reference
+    unsafe { pango_cairo_font_map_set_default(std::ptr::null_mut()) };
+    Ok(())
+}
+
 pub fn before_menu(_window: &gtk::ApplicationWindow) {}
 
 fn launch_agent() -> io::Result<PathBuf> {

@@ -122,6 +122,51 @@ pub fn release_freed_memory() {
     }
 }
 
+/// Give Pango `fonts` (file name, contents) for this process, through fontconfig. That only takes paths, so each font is
+/// a file in memory, reached through `/proc` and open for as long as the process runs: nothing is left on the disk.
+pub fn add_fonts(fonts: &[(&str, &[u8])]) -> io::Result<()> {
+    use std::ffi::{CString, c_char, c_int, c_uint, c_void};
+    use std::io::Write;
+    use std::os::fd::{FromRawFd, IntoRawFd};
+
+    #[link(name = "fontconfig")]
+    unsafe extern "C" {
+        fn FcConfigAppFontAddFile(config: *mut c_void, file: *const c_char) -> c_int;
+    }
+    #[link(name = "pangoft2-1.0")]
+    unsafe extern "C" {
+        fn pango_fc_font_map_config_changed(map: *mut gtk::pango::ffi::PangoFontMap);
+    }
+    unsafe extern "C" {
+        fn memfd_create(name: *const c_char, flags: c_uint) -> c_int;
+        // libpangocairo (already linked through gtk)
+        fn pango_cairo_font_map_get_default() -> *mut gtk::pango::ffi::PangoFontMap;
+    }
+    const MFD_CLOEXEC: c_uint = 1;
+
+    for (name, bytes) in fonts {
+        let name = CString::new(*name)?;
+        // SAFETY: `name` is a C string that lives through the call
+        let fd = unsafe { memfd_create(name.as_ptr(), MFD_CLOEXEC) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a new descriptor that nothing else owns
+        let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+        file.write_all(bytes)?;
+        let path = CString::new(format!("/proc/self/fd/{fd}"))?;
+        // SAFETY: a null config is the current one, and `path` is a C string that lives through the call
+        if unsafe { FcConfigAppFontAddFile(std::ptr::null_mut(), path.as_ptr()) } == 0 {
+            return Err(io::Error::other("fontconfig did not take it"));
+        }
+        let _ = file.into_raw_fd(); // stays open: FreeType opens the path again whenever it needs the font
+    }
+    // SAFETY: Pango's default Cairo font map is the fontconfig one here; it is borrowed, on the thread that uses it, and
+    // only told to list its fonts again
+    unsafe { pango_fc_font_map_config_changed(pango_cairo_font_map_get_default()) };
+    Ok(())
+}
+
 /// `autostart/xmas-tree.desktop` under the config home: the entry `install.sh` writes.
 fn autostart_entry() -> PathBuf {
     let mut dir = config_dir();

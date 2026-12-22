@@ -1,21 +1,11 @@
-//! The panel's font: Gabarito in three static weights, embedded in the binary and registered for this process only.
+//! The panel's font: Gabarito in three static weights, embedded in the binary and given to Pango for this process only.
 //!
-//! [`register`] is the whole interface. When it fails, or on a system it does not support yet, the style sheet's
-//! `font-family` falls back to the system's sans-serif font and the panel still works.
-//!
-//! What each system needs ([`add_files`]):
-//! - **Linux and the other Unixes:** fontconfig (`FcConfigAppFontAddFile`), then telling Pango its font list changed.
-//! - **Windows:** Pango 1.52 or newer has `pango_win32_font_map_add_font_file` (libpangowin32); older ones need
-//!   `AddFontResourceExW(path, FR_PRIVATE, 0)` (gdi32) before Pango first lists the fonts.
-//! - **macOS:** `CTFontManagerRegisterFontsForURL(url, kCTFontManagerScopeProcess, NULL)` (CoreText).
-//! - **Any system with Pango 1.56 or newer:** `pango_font_map_add_font_file` does it all.
+//! How that is done differs per system ([`platform::add_fonts`]). Where it fails, the style sheet's `font-family` falls
+//! back to the system's sans-serif font and the panel still works.
 
 use std::cell::Cell;
-use std::path::{Path, PathBuf};
 
-/// The family name the style sheet asks for first.
-#[cfg(test)]
-pub const FAMILY: &str = "Gabarito";
+use crate::platform;
 
 const FILES: [(&str, &[u8]); 3] = [
     ("Gabarito-Medium.ttf", include_bytes!("../../fonts/Gabarito-Medium.ttf")),
@@ -34,10 +24,10 @@ pub fn register() -> bool {
     if let Some(ok) = DONE.get() {
         return ok;
     }
-    let ok = match write_files(&glib::user_cache_dir().join("xmas-tree").join("fonts")) {
-        Ok(paths) => add_files(&paths),
+    let ok = match platform::add_fonts(&FILES) {
+        Ok(()) => true,
         Err(e) => {
-            eprintln!("xmas-tree: panel font: {e}");
+            eprintln!("xmas-tree: the panel's font: {e}");
             false
         }
     };
@@ -45,95 +35,39 @@ pub fn register() -> bool {
     ok
 }
 
-/// Every system's font API wants files, so the fonts are written to the cache directory (once).
-fn write_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
-    std::fs::create_dir_all(dir)?;
-    FILES
-        .iter()
-        .map(|(name, bytes)| {
-            let path = dir.join(name);
-            if std::fs::read(&path).ok().as_deref() != Some(*bytes) {
-                // written aside and renamed, so another copy starting now never reads half a font
-                let part = dir.join(format!("{name}.{}.part", std::process::id()));
-                std::fs::write(&part, bytes)?;
-                std::fs::rename(&part, &path)?;
-            }
-            Ok(path)
-        })
-        .collect()
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn add_files(paths: &[PathBuf]) -> bool {
-    use std::ffi::{CString, c_char, c_int, c_void};
-    use std::os::unix::ffi::OsStrExt;
-
-    #[link(name = "fontconfig")]
-    unsafe extern "C" {
-        fn FcConfigAppFontAddFile(config: *mut c_void, file: *const c_char) -> c_int;
-    }
-    #[link(name = "pangocairo-1.0")]
-    unsafe extern "C" {
-        fn pango_cairo_font_map_get_default() -> *mut c_void;
-    }
-    #[link(name = "pangoft2-1.0")]
-    unsafe extern "C" {
-        fn pango_fc_font_map_config_changed(map: *mut c_void);
-    }
-
-    let added = paths.iter().all(|p| {
-        CString::new(p.as_os_str().as_bytes()).is_ok_and(|c| {
-            // SAFETY: a null config is the current one, and `c` is a C string that lives through the call
-            unsafe { FcConfigAppFontAddFile(std::ptr::null_mut(), c.as_ptr()) != 0 }
-        })
-    });
-    // SAFETY: on these systems Pango's default Cairo font map is the fontconfig one (GTK is initialised, on this
-    // thread); it is borrowed, and only told to list its fonts again
-    unsafe {
-        let map = pango_cairo_font_map_get_default();
-        if !map.is_null() {
-            pango_fc_font_map_config_changed(map);
-        }
-    }
-    added
-}
-
-/// Not done yet on Windows and macOS (see the module's notes): the panel uses the system's font there.
-#[cfg(not(all(unix, not(target_os = "macos"))))]
-fn add_files(_paths: &[PathBuf]) -> bool {
-    false
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gtk_test::on_gtk_thread;
-    use gtk::prelude::*;
+    use glib::translate::from_glib_none;
+    use gtk::pango::{self, FontDescription, FontMap, prelude::*};
 
-    #[test]
-    fn files_are_written_once_and_repaired() {
-        let dir = std::env::temp_dir().join(format!("xmas-tree-font-test-{}", std::process::id()));
-        let paths = write_files(&dir).expect("written");
-        assert_eq!(paths.len(), 3);
-        std::fs::write(&paths[1], b"half a font").expect("damage one");
-        write_files(&dir).expect("again");
-        for (path, (_, bytes)) in paths.iter().zip(FILES) {
-            assert_eq!(std::fs::read(path).expect("read"), bytes);
-        }
-        assert_eq!(std::fs::read_dir(&dir).expect("dir").count(), 3, "no parts left");
-        let _ = std::fs::remove_dir_all(&dir);
+    // libpangocairo (already linked through gtk)
+    unsafe extern "C" {
+        fn pango_cairo_font_map_get_default() -> *mut pango::ffi::PangoFontMap;
     }
 
-    #[cfg(all(unix, not(target_os = "macos")))]
+    /// Pango (as GTK uses it, but without GTK, so on every system) finds the family after `register`, also when it has
+    /// listed the fonts before, and each weight of the style sheet gets a face of its own.
     #[test]
-    fn pango_finds_the_family() {
-        on_gtk_thread(|| {
-            // Pango has already listed the fonts when the desklet has shown a menu
-            let ctx = gtk::Label::new(Some("x")).pango_context();
-            assert!(!ctx.list_families().is_empty());
-            assert!(register());
-            let ctx = gtk::Label::new(None).pango_context();
-            assert!(ctx.list_families().iter().any(|f| f.name() == FAMILY));
-        });
+    fn pango_finds_every_weight() {
+        // SAFETY: Pango's default font map of this thread, borrowed; the wrapper takes its own reference
+        let map = || -> FontMap { unsafe { from_glib_none(pango_cairo_font_map_get_default()) } };
+        assert!(!map().list_families().is_empty());
+        assert!(register());
+        let map = map();
+        assert!(map.list_families().iter().any(|f| f.name() == "Gabarito"));
+        let context = map.create_context();
+        let faces: Vec<String> = [500, 700, 800]
+            .iter()
+            .map(|weight| {
+                let want = FontDescription::from_string(&format!("Gabarito weight={weight} 19"));
+                let font = map.load_font(&context, &want).expect("a font");
+                let got = font.describe();
+                eprintln!("weight {weight}: {got}");
+                assert_eq!(got.family().as_deref(), Some("Gabarito"));
+                got.to_string()
+            })
+            .collect();
+        assert!(faces[0] != faces[1] && faces[1] != faces[2], "{faces:?}");
     }
 }

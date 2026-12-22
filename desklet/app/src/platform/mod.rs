@@ -12,6 +12,7 @@
 //!   not hooked (not tried on a real Mac); the save 0.9 s after each change limits what it could lose.
 //! - `before_menu(window)`, `before_present()`, `release_freed_memory()`.
 //! - `autostart_enabled()`, `set_autostart(on)`: start at login, read from and written to where the system keeps it.
+//! - `add_fonts(files)`: give Pango the panel's embedded font for this process.
 //! - `GTK_TESTS_RUN`: whether GTK can be initialised on the test harness's worker thread.
 
 pub mod autostart;

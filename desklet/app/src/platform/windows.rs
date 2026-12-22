@@ -166,6 +166,52 @@ pub fn before_menu(window: &gtk::ApplicationWindow) {
 
 pub fn release_freed_memory() {}
 
+/// Give Pango `fonts` (file name, contents) for this process. DirectWrite reads them from files, so they are kept in
+/// `%LOCALAPPDATA%\xmas-tree\fonts`.
+pub fn add_fonts(fonts: &[(&str, &[u8])]) -> io::Result<()> {
+    use std::ffi::{CString, c_char, c_int};
+
+    // libpango and libpangocairo (already linked through gtk); `pango_font_map_add_font_file` is there since 1.56
+    unsafe extern "C" {
+        fn pango_cairo_font_map_get_default() -> *mut gtk::pango::ffi::PangoFontMap;
+        fn pango_font_map_add_font_file(
+            map: *mut gtk::pango::ffi::PangoFontMap,
+            path: *const c_char,
+            error: *mut *mut glib::ffi::GError,
+        ) -> c_int;
+    }
+
+    let base = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
+    let dir = base.join("xmas-tree").join("fonts");
+    std::fs::create_dir_all(&dir)?;
+    for (name, bytes) in fonts {
+        let path = dir.join(name);
+        if std::fs::read(&path).ok().as_deref() != Some(*bytes) {
+            // written aside and renamed, so another copy starting now never reads half a font
+            let part = dir.join(format!("{name}.{}.part", std::process::id()));
+            std::fs::write(&part, bytes)?;
+            std::fs::rename(&part, &path)?;
+        }
+        let path = path.to_str().ok_or_else(|| io::Error::other("not a Unicode path"))?;
+        let path = CString::new(path)?;
+        let mut error = ptr::null_mut();
+        // SAFETY: Pango's default font map is borrowed, on the thread that uses it; `path` lives through the call, and
+        // an error returned is ours to free
+        unsafe {
+            if pango_font_map_add_font_file(pango_cairo_font_map_get_default(), path.as_ptr(), &mut error) == 0 {
+                let why = if error.is_null() {
+                    String::from("Pango did not take it")
+                } else {
+                    let e: glib::Error = glib::translate::from_glib_full(error);
+                    e.to_string()
+                };
+                return Err(io::Error::other(why));
+            }
+        }
+    }
+    Ok(())
+}
+
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const APPROVED_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const VALUE: &str = "xmas-tree";
