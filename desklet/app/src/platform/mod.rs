@@ -7,6 +7,8 @@
 //!   decorator) and `InstanceGuard::on_second_launch`.
 //! - `config_dir()`: where `tree.json` lives.
 //! - `setup_window(window)`: keep the widget below normal windows; called before it is shown.
+//! - `place(window, x, y)`, `reported_position(configure_event)` and `MoveDrag`: where the window is and moving it
+//!   (on Windows and macOS: below, plain GTK).
 //! - `Direct`: a way to put frames on screen without GTK's redraw (MIT-SHM on X11, nothing elsewhere).
 //! - `on_terminate(window, f)`: run `f` on a signal (Linux, macOS) or when the session ends (Windows). A macOS logout
 //!   sends neither; the save 0.9 s after each change covers it.
@@ -25,9 +27,15 @@ mod second_launch;
 mod socket_instance;
 
 #[cfg(all(unix, not(target_os = "macos")))]
+mod layer;
+#[cfg(all(unix, not(target_os = "macos")))]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod raise;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod session;
 #[cfg(windows)]
 mod windows;
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -58,4 +66,49 @@ impl Direct {
     pub fn put(&mut self, _: &[render::Rect]) -> bool {
         match *self {}
     }
+}
+
+/// Put the window at `(x, y)`.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn place(window: &gtk::ApplicationWindow, x: i32, y: i32) {
+    use gtk::prelude::*;
+    window.move_(x, y);
+}
+
+/// Where a configure event says the window is.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn reported_position(event: &gtk::gdk::EventConfigure) -> Option<(i32, i32)> {
+    Some(event.position())
+}
+
+/// A drag that moves the window (*Move*): it follows the pointer.
+#[cfg(any(windows, target_os = "macos"))]
+#[derive(Clone, Copy)]
+pub struct MoveDrag {
+    grab: (f64, f64),
+    start: (i32, i32),
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl MoveDrag {
+    pub fn begin(window: &gtk::ApplicationWindow, event: &gtk::gdk::EventButton) -> MoveDrag {
+        use gtk::prelude::*;
+        MoveDrag {
+            grab: event.root(),
+            start: window.position(),
+        }
+    }
+
+    /// `None`: the configure events report the position.
+    pub fn motion(&self, window: &gtk::ApplicationWindow, event: &gtk::gdk::EventMotion) -> Option<(i32, i32)> {
+        use gtk::prelude::*;
+        let (rx, ry) = event.root();
+        window.move_(
+            self.start.0 + (rx - self.grab.0).round() as i32,
+            self.start.1 + (ry - self.grab.1).round() as i32,
+        );
+        None
+    }
+
+    pub fn end(&self, _: &gtk::ApplicationWindow) {}
 }

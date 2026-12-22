@@ -214,9 +214,8 @@ enum Drag {
         /// The pointer went past the dead zone: the drag rotates the tree.
         moved: bool,
     },
-    /// Moves the window (*Move* was chosen). Muffin does not move a desklet window on request
-    /// (`begin_move_drag` is ignored), so the window follows the pointer by `move_`, in root coordinates.
-    Move { root0: (f64, f64), win0: (i32, i32) },
+    /// Moves the window (*Move* was chosen): see `platform::MoveDrag`.
+    Move(platform::MoveDrag),
 }
 
 #[derive(Clone)]
@@ -283,7 +282,7 @@ impl DeskletWindow {
         window.set_default_size(WIN_W as i32, WIN_H as i32);
         platform::setup_window(&window);
         let (x, y) = start_position(saver.position());
-        window.move_(x, y);
+        platform::place(&window, x, y);
         // NB: no set_app_paintable(): it makes GTK skip the CSS background and the window renders black.
         // Motion only while button 1 is down (a drag): hovering sends no events.
         window.add_events(
@@ -344,8 +343,9 @@ impl DeskletWindow {
             });
             let d = desklet.clone();
             desklet.window.connect_configure_event(move |_, ev| {
-                if d.user_moved.get() {
-                    let (x, y) = ev.position();
+                if d.user_moved.get()
+                    && let Some((x, y)) = platform::reported_position(ev)
+                {
                     d.saver.set_position(x, y);
                 }
                 false
@@ -429,10 +429,8 @@ impl DeskletWindow {
         match (ev.event_type(), ev.button()) {
             (gdk::EventType::ButtonPress, 1) if self.move_next.replace(false) => {
                 self.user_moved.set(true);
-                self.drag.set(Some(Drag::Move {
-                    root0: ev.root(),
-                    win0: self.window.position(),
-                }));
+                self.drag
+                    .set(Some(Drag::Move(platform::MoveDrag::begin(&self.window, ev))));
             }
             (gdk::EventType::ButtonPress, 1) => {
                 // Not stopped here: a double click must not turn the spin off, only a real drag does.
@@ -464,12 +462,10 @@ impl DeskletWindow {
         }
         let (x0, yaw0, mut moved) = match drag {
             Drag::Rotate { x0, yaw0, moved } => (x0, yaw0, moved),
-            Drag::Move { root0, win0 } => {
-                let (rx, ry) = ev.root();
-                self.window.move_(
-                    win0.0 + (rx - root0.0).round() as i32,
-                    win0.1 + (ry - root0.1).round() as i32,
-                );
+            Drag::Move(m) => {
+                if let Some((x, y)) = m.motion(&self.window, ev) {
+                    self.saver.set_position(x, y);
+                }
                 return;
             }
         };
@@ -501,7 +497,10 @@ impl DeskletWindow {
                 // dragging rebuilt the point cloud; the still tree does not need it
                 self.engine.borrow_mut().trim_memory();
             }
-            Some(Drag::Move { .. }) => self.end_move_mode(),
+            Some(Drag::Move(m)) => {
+                m.end(&self.window);
+                self.end_move_mode();
+            }
             _ => {}
         }
     }
