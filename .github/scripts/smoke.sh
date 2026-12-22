@@ -68,6 +68,33 @@ after=$(windows)
 echo "windows after a second launch: $after"
 [[ $(grep -c . <<<"$after") == 2 ]] || fail "the second launch did not open the decorator"
 
+if [[ $os == Linux ]]; then
+    # "Start at login" from the right-click menu writes the autostart entry, and takes it away again
+    entry="$XDG_CONFIG_HOME/autostart/xmas-tree.desktop"
+    toggle_login() {
+        read -r wx wy < <(xwininfo -root -children |
+            sed -n 's/.*("xmas-tree" "Xmas-tree") *800x833+\(-\?[0-9]*\)+\(-\?[0-9]*\).*/\1 \2/p' | head -1)
+        xdotool mousemove $((wx + 40)) $((wy + 40)) click 3
+        sleep 1
+        xdotool key Down Down Down Down Return
+        sleep 1
+    }
+    # start afresh, without the decorator over the widget
+    kill -TERM "$pid"
+    wait "$pid" || fail "exit status after SIGTERM with the decorator open"
+    "$bin" 2>>"$tmp/err" &
+    pid=$!
+    sleep 4
+    [[ ! -e $entry ]] || fail "start at login is on without being chosen"
+    toggle_login
+    [[ -f $entry ]] || fail "the menu did not write the autostart entry"
+    grep -q "^Exec=.*xmas-tree" "$entry" || fail "the entry does not start the widget"
+    cat "$entry"
+    toggle_login
+    [[ ! -e $entry ]] || fail "the menu did not remove the autostart entry"
+    echo "start at login: on and off from the menu"
+fi
+
 kill -TERM "$pid"
 code=0
 wait "$pid" || code=$?

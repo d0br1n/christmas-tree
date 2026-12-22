@@ -19,6 +19,28 @@ public static class Win {
     [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int index);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+    public static void Click(int x, int y, bool right) {
+        SetCursorPos(x, y);
+        mouse_event(right ? 0x8u : 0x2u, 0, 0, 0, UIntPtr.Zero);
+        mouse_event(right ? 0x10u : 0x4u, 0, 0, 0, UIntPtr.Zero);
+    }
+    public static void Key(byte vk) {
+        keybd_event(vk, 0, 0, UIntPtr.Zero);
+        keybd_event(vk, 0, 2, UIntPtr.Zero);
+    }
+    public static int Visible(uint pid) {
+        int n = 0;
+        EnumWindows((h, p) => {
+            uint owner; GetWindowThreadProcessId(h, out owner);
+            RECT r; GetWindowRect(h, out r);
+            if (owner == pid && IsWindowVisible(h) && r.Right - r.Left > 40 && r.Bottom - r.Top > 40) n++;
+            return true;
+        }, IntPtr.Zero);
+        return n;
+    }
     public static IntPtr[] Large(uint pid) {
         var found = new List<IntPtr>();
         EnumWindows((h, p) => {
@@ -71,6 +93,33 @@ try {
     $ex = [Win]::GetWindowLong($hwnd, -20)
     "widget window: {0}x{1} at {2},{3}, extended style 0x{4:x8}" -f ($rect.Right - $rect.Left), ($rect.Bottom - $rect.Top), $rect.Left, $rect.Top, $ex
     if (-not ($ex -band 0x80)) { Fail 'not a tool window (it would show in the taskbar and Alt-Tab)' }
+
+    # the right-click menu: it closes on a click elsewhere, and "Start at login" writes the Run key and takes it back
+    $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    function RunValue { (Get-ItemProperty $run -ErrorAction SilentlyContinue).'xmas-tree' }
+    function OpenMenu {
+        [Win]::Click($rect.Left + 60, $rect.Top + 120, $true)
+        Start-Sleep 1
+        if ([Win]::Visible($widget.Id) -ne 2) { Fail "no menu after a right click ($([Win]::Visible($widget.Id)) windows)" }
+    }
+    function ToggleLogin {
+        OpenMenu
+        foreach ($i in 1..4) { [Win]::Key(0x28) }  # Down
+        [Win]::Key(0x0D)                           # Enter
+        Start-Sleep 1
+    }
+    OpenMenu
+    [Win]::Click([Math]::Max(0, $rect.Left - 100), $rect.Top + 400, $false)
+    Start-Sleep 1
+    if ([Win]::Visible($widget.Id) -ne 1) { Fail 'the menu stayed open after a click elsewhere' }
+    'menu: opens, and closes on a click elsewhere'
+    if (RunValue) { Fail 'start at login is on without being chosen' }
+    ToggleLogin
+    if ((RunValue) -ne "`"$Bin`"") { Fail "Run value is '$(RunValue)'" }
+    "start at login: $(RunValue)"
+    ToggleLogin
+    if (RunValue) { Fail 'the menu did not remove the Run value' }
+    'start at login: off again'
 
     # another program raises the widget: it must go back under an ordinary window
     $other = Start-Process notepad -PassThru

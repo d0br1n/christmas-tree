@@ -40,7 +40,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q
-          sudo apt-get install -qy libgtk-3-dev xvfb xauth x11-utils dbus
+          sudo apt-get install -qy libgtk-3-dev xvfb xauth x11-utils xdotool dbus
 
       - name: GTK (macOS)
         if: runner.os == 'macOS'

@@ -579,6 +579,7 @@ impl DeskletWindow {
         menu.append(&gtk::SeparatorMenuItem::new());
         menu.append(&quit);
         menu.show_all();
+        platform::before_menu(&self.window);
         menu.popup_at_pointer(Some(ev));
         *self.menu.borrow_mut() = Some(menu);
     }
@@ -766,10 +767,14 @@ mod tests {
 
     #[test]
     fn frame_index_is_wall_clock() {
+        // a busy machine oversleeps, so the frames are bounded by the clock read around them
+        let before = unix_ms_now();
         let a = frame_index_now();
         std::thread::sleep(Duration::from_millis(120));
         let b = frame_index_now();
-        assert!((2..=3).contains(&(b - a)), "a={a} b={b}");
+        let after = unix_ms_now();
+        assert!(b - a >= 2, "a={a} b={b}");
+        assert!(a >= frame_index_at(before) && b <= frame_index_at(after), "a={a} b={b}");
         assert_eq!(frame_index_at(1_700_000_000_000), 34_000_000_000);
     }
 

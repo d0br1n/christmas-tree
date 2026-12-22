@@ -100,6 +100,18 @@ pub fn run_command(exe: &str) -> String {
     format!("\"{exe}\"")
 }
 
+/// The program a `Run` value names is there (the portable zip may have been moved since it was written).
+pub fn run_target_exists(value: &str) -> bool {
+    Path::new(value.trim_end_matches('\0').trim_matches('"')).is_file()
+}
+
+/// The program a LaunchAgent written by [`launch_agent_plist`] starts.
+pub fn plist_target(plist: &str) -> Option<String> {
+    let args = plist.split_once("<array>")?.1;
+    let exe = args.split_once("<string>")?.1.split_once("</string>")?.0;
+    Some(exe.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&"))
+}
+
 /// Task Manager and Settings leave the Run value and mark it in `Explorer\StartupApproved\Run`: an odd first byte
 /// means disabled.
 pub fn startup_disabled(approved: &[u8]) -> bool {
@@ -168,6 +180,17 @@ mod tests {
         assert!(p.contains("<string>/Apps/a&amp;b &lt;c&gt;/xmas-tree</string>"));
         assert!(p.contains("<key>RunAtLoad</key>\n\t<true/>"));
         assert!(p.contains(&format!("<string>{APP_ID}</string>")));
+    }
+
+    #[test]
+    fn an_entry_names_its_program() {
+        let exe = "/Apps/a&b <c>/xmas-tree";
+        assert_eq!(plist_target(&launch_agent_plist(exe)).as_deref(), Some(exe));
+        assert_eq!(plist_target("<plist/>"), None);
+        let here = std::env::current_exe().unwrap();
+        let value = format!("{}\0", run_command(here.to_str().unwrap()));
+        assert!(run_target_exists(&value));
+        assert!(!run_target_exists(&run_command("/no/such/xmas-tree")));
     }
 
     #[test]

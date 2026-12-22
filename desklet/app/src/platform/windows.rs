@@ -14,12 +14,10 @@ use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, FALSE,
 use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
 };
-use windows_sys::Win32::System::Threading::{
-    CreateEventW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, SetEvent, WaitForSingleObject,
-};
+use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, HWND_BOTTOM, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SetWindowPos, WINDOWPOS, WM_ENDSESSION, WM_WINDOWPOSCHANGING,
+    SetForegroundWindow, SetWindowPos, WINDOWPOS, WM_ENDSESSION, WM_WINDOWPOSCHANGING,
 };
 
 use super::{autostart, lock, paths, second_launch};
@@ -52,17 +50,18 @@ fn wide(s: &str) -> Vec<u16> {
 pub fn claim_instance(id: &str) -> Option<InstanceGuard> {
     let name = lock::instance_name(id);
     let event = wide(&format!("Local\\xmas-tree-{name}"));
+    // Made before the lock is tried, so there is never a lock holder without an event: auto-reset, unsignalled (or the
+    // first copy's, which this opens). A signal waits there until the first copy's thread takes it.
+    // SAFETY: a NUL-terminated name; the handle lives as long as the process
+    let handle = unsafe { CreateEventW(ptr::null(), FALSE, FALSE, event.as_ptr()) };
     let file = match lock::try_lock(&config_dir().join(format!("{name}.lock"))) {
-        Ok(Some(file)) => Some(file),
+        Ok(Some(file)) => file,
         Ok(None) => {
-            // SAFETY: a NUL-terminated name; the handle is only used here and the process exits right after
+            // SAFETY: the handle made above (a null one only fails the call)
             unsafe {
-                let handle = OpenEventW(EVENT_MODIFY_STATE, FALSE, event.as_ptr());
-                if !handle.is_null() {
-                    // this process was just launched by the user: let the first one raise its window
-                    AllowSetForegroundWindow(ASFW_ANY);
-                    SetEvent(handle);
-                }
+                // this process was just launched by the user: let the first one raise its window
+                AllowSetForegroundWindow(ASFW_ANY);
+                SetEvent(handle);
             }
             return None;
         }
@@ -71,8 +70,6 @@ pub fn claim_instance(id: &str) -> Option<InstanceGuard> {
             return Some(InstanceGuard(None));
         }
     };
-    // SAFETY: an auto-reset, unsignalled event with a NUL-terminated name; the handle lives as long as the process
-    let handle = unsafe { CreateEventW(ptr::null(), FALSE, FALSE, event.as_ptr()) };
     if !handle.is_null() {
         let handle = handle as usize;
         std::thread::spawn(move || {
@@ -82,7 +79,7 @@ pub fn claim_instance(id: &str) -> Option<InstanceGuard> {
             }
         });
     }
-    Some(InstanceGuard(file))
+    Some(InstanceGuard(Some(file)))
 }
 
 pub fn config_dir() -> PathBuf {
@@ -157,6 +154,16 @@ pub fn on_terminate(_window: &gtk::ApplicationWindow, f: Rc<dyn Fn()>) {
 
 pub fn before_present() {}
 
+/// GDK's menu grab is `SetCapture`, which for a background window ends at its own thread's windows: a click elsewhere
+/// would leave the menu up, and Esc and the arrow keys would go to another program. So the widget is made the
+/// foreground window while its menu is open (the z-order filter keeps it at the bottom).
+pub fn before_menu(window: &gtk::ApplicationWindow) {
+    if let Some(gw) = window.window() {
+        // SAFETY: the HWND of a realized GDK window on this thread
+        unsafe { SetForegroundWindow(gdk_win32_window_get_impl_hwnd(gw.to_glib_none().0)) };
+    }
+}
+
 pub fn release_freed_memory() {}
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -216,8 +223,10 @@ fn reg_delete(key: &str, value: &str) -> io::Result<()> {
 }
 
 pub fn autostart_enabled() -> bool {
-    reg_read(RUN_KEY, VALUE, RRF_RT_REG_SZ).is_some()
-        && !reg_read(APPROVED_KEY, VALUE, RRF_RT_REG_BINARY).is_some_and(|b| autostart::startup_disabled(&b))
+    reg_read(RUN_KEY, VALUE, RRF_RT_REG_SZ).is_some_and(|b| {
+        let units: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        autostart::run_target_exists(&String::from_utf16_lossy(&units))
+    }) && !reg_read(APPROVED_KEY, VALUE, RRF_RT_REG_BINARY).is_some_and(|b| autostart::startup_disabled(&b))
 }
 
 pub fn set_autostart(on: bool) -> io::Result<()> {

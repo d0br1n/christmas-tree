@@ -1,7 +1,7 @@
 //! macOS.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use glib::translate::ToGlibPtr;
@@ -108,6 +108,8 @@ pub fn before_present() {
 
 pub fn release_freed_memory() {}
 
+pub fn before_menu(_window: &gtk::ApplicationWindow) {}
+
 fn launch_agent() -> io::Result<PathBuf> {
     let home = std::env::var_os("HOME").ok_or_else(|| io::Error::other("HOME is not set"))?;
     Ok(PathBuf::from(home)
@@ -117,7 +119,9 @@ fn launch_agent() -> io::Result<PathBuf> {
 }
 
 pub fn autostart_enabled() -> bool {
-    launch_agent().is_ok_and(|p| p.is_file())
+    launch_agent()
+        .and_then(std::fs::read_to_string)
+        .is_ok_and(|t| autostart::plist_target(&t).is_some_and(|exe| Path::new(&exe).is_file()))
 }
 
 /// launchd reads the agent at the next login.
