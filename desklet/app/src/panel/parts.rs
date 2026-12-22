@@ -533,12 +533,10 @@ impl Slider {
     pub fn row(&self, name: &str) -> gtk::Box {
         let b = hbox(8, "row");
         let l = label(name, "caption");
-        l.set_size_request(76, -1);
         describe(&self.scale, name);
         b.pack_start(&l, false, false, 0);
         b.pack_start(&self.scale, true, true, 0);
-        let v = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        v.set_size_request(58, -1);
+        let v = hbox(0, "readout");
         v.pack_end(&self.value, false, false, 0);
         b.pack_start(&v, false, false, 0);
         b

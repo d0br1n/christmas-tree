@@ -375,13 +375,17 @@ const STRINGS_DRAWER: usize = 1;
 struct Packed {
     ornaments: Vec<Ornament>,
     strands: Strands,
+    /// *Tidy <-> wild* when they came down: it says where the branches they hung on were.
+    messy: f64,
 }
 
-/// The painted strands, as far as telling whether one was added or taken off: how many, and the last one's id.
+/// The painted strands, as far as telling whether one was added or taken off: how many, and the last one's id. A strand
+/// shows from its second point on (`end_strand` drops a shorter one), so a click with a brush on the sky is no edit.
 type Strands = (usize, u32);
 
 fn strands_of(e: &Engine) -> Strands {
-    (e.strands().len(), e.strands().last().map_or(0, |s| s.id))
+    let shown = e.strands().iter().filter(|s| s.pts.len() >= 2);
+    shown.fold((0, 0), |(n, _), s| (n + 1, s.id))
 }
 
 /// A weak-capturing signal handler: it does nothing once the decorator is gone, and (unlike a strong capture) it
@@ -1051,11 +1055,17 @@ impl Panel {
             }
         }));
         ui.undo.connect_clicked(cb!(self, |i| {
+            if i.env.engine.borrow().strands().is_empty() {
+                return; // it can still be pressed while it answers the last press
+            }
             i.env.engine.borrow_mut().undo_strand();
             i.ui.undo.tell("Undone", 900);
             i.changed();
         }));
         ui.clear_strands.connect_clicked(cb!(self, |i| {
+            if i.env.engine.borrow().strands().is_empty() {
+                return;
+            }
             i.env.engine.borrow_mut().clear_strands();
             i.ui.clear_strands.tell("Removed", 900);
             i.changed();
@@ -1076,6 +1086,7 @@ impl Panel {
             *self.packed.borrow_mut() = Some(Packed {
                 ornaments,
                 strands: strands_of(&e),
+                messy: e.state().messy,
             });
         }
         self.ui.clear.tell("Packed away", 1300);
@@ -1091,8 +1102,21 @@ impl Panel {
         };
         {
             let mut e = self.env.engine.borrow_mut();
+            // hung on the tree they were on; if that has been made tidier or wilder since, the change back moves them
+            // with their branches, as if they had never been away
+            let now = e.state().messy;
+            let messy = |m| StatePatch {
+                messy: Some(m),
+                ..StatePatch::default()
+            };
+            if now != p.messy {
+                e.set(messy(p.messy));
+            }
             for o in p.ornaments {
                 e.restore_ornament(o);
+            }
+            if now != p.messy {
+                e.set(messy(now));
             }
         }
         self.ui.clear.tell("All back up", 1300);
@@ -1652,6 +1676,59 @@ mod tests {
         });
     }
 
+    /// Ornaments put back after *Tidy <-> wild* changed are where they would be had they stayed up.
+    #[test]
+    fn put_back_follows_a_wilder_tree() {
+        on_gtk_thread(|| {
+            let fx = Fixture::new("wilder");
+            let wilder = || StatePatch {
+                messy: Some(0.95),
+                ..StatePatch::default()
+            };
+            let stayed = Fixture::new("wilder-stayed");
+            for f in [&fx, &stayed] {
+                f.engine.borrow_mut().auto_decorate(0);
+            }
+            patch(&stayed.engine, wilder());
+            let d = Harness::new(&fx);
+            d.panel.take_down();
+            patch(&fx.engine, wilder());
+            d.panel.sync_if_changed();
+            d.panel.put_back();
+            let json = |f: &Fixture| serde_json::to_string(f.engine.borrow().ornaments()).expect("json");
+            assert_eq!(json(&fx), json(&stayed));
+            assert_eq!(fx.engine.borrow().state().messy, 0.95);
+        });
+    }
+
+    /// A press with a brush that paints nothing (on the sky) is no edit: the offer stays.
+    #[test]
+    fn an_empty_stroke_keeps_the_offer() {
+        on_gtk_thread(|| {
+            let fx = Fixture::new("emptystroke");
+            let engine = fx.engine.clone();
+            engine.borrow_mut().auto_decorate(0);
+            let d = Harness::new(&fx);
+            d.panel.take_down();
+            let id = engine.borrow_mut().begin_strand(StrandKind::Tinsel, "gold", None);
+            d.panel.sync_if_changed(); // a tick while the button is down
+            engine.borrow_mut().end_strand(id);
+            d.panel.sync_if_changed();
+            assert!(d.panel.packed.borrow().is_some());
+        });
+    }
+
+    /// Paint a short strand on the front of the tree.
+    fn paint(engine: &Rc<RefCell<Engine>>) {
+        let mut e = engine.borrow_mut();
+        let id = e.begin_strand(StrandKind::Tinsel, "gold", None);
+        for (col, row) in [(70.0, 60.0), (80.0, 62.0), (90.0, 60.0), (95.0, 64.0)] {
+            e.extend_strand(id, col, row);
+        }
+        e.end_strand(id);
+        assert!(!e.strands().is_empty(), "it is painted");
+    }
+
     /// The offer to put it all back ends with the next edit: an ornament hung, a strand painted, or *Decorate for
     /// me*.
     #[test]
@@ -1666,9 +1743,7 @@ mod tests {
                     let o = d.panel.packed.borrow().as_ref().expect("packed").ornaments[0].clone();
                     engine.borrow_mut().restore_ornament(o);
                 },
-                &|| {
-                    engine.borrow_mut().begin_strand(StrandKind::Tinsel, "gold", None);
-                },
+                &|| paint(&engine),
                 &|| ui.auto.clicked(),
             ];
             for (k, edit) in edits.iter().enumerate() {
@@ -1694,16 +1769,18 @@ mod tests {
             for k in [&ui.clear, &ui.undo, &ui.clear_strands] {
                 assert!(!k.is_sensitive(), "{}", k.text());
             }
-            let id = engine.borrow_mut().begin_strand(StrandKind::Lights, "", None);
+            paint(&engine);
             engine.borrow_mut().auto_decorate(0);
             d.panel.sync_if_changed();
             for k in [&ui.clear, &ui.undo, &ui.clear_strands] {
                 assert!(k.is_sensitive(), "{}", k.text());
             }
-            engine.borrow_mut().end_strand(id);
             ui.undo.clicked();
             assert_eq!(ui.undo.text(), "Undone");
             assert!(ui.undo.is_sensitive(), "it answers first");
+            fx.saver.flush();
+            ui.undo.clicked();
+            assert!(!fx.saver.is_dirty(), "a press with nothing left changes nothing");
             assert!(!ui.clear_strands.is_sensitive());
             pump(Duration::from_millis(1000));
             assert_eq!(ui.undo.text(), "Undo strand");
@@ -1781,6 +1858,8 @@ mod tests {
             let win = gtk::OffscreenWindow::new();
             win.add(d.panel.widget());
             win.show_all();
+            let settings = win.settings().expect("settings");
+            settings.set_gtk_enable_animations(true); // whatever this system's setting is
             pump(Duration::from_millis(700));
             ui.auto.clicked();
             assert!(ui.band.is_sweeping());
@@ -1804,7 +1883,6 @@ mod tests {
             }
             assert_eq!(drawn.get(), 0, "nothing is drawn at rest");
 
-            let settings = win.settings().expect("settings");
             settings.set_gtk_enable_animations(false);
             ui.auto.clicked();
             assert!(!ui.band.is_sweeping());

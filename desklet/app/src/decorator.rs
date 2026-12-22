@@ -100,7 +100,8 @@ impl DecoratorWindow {
         root.pack_start(&left, true, true, 0);
         root.pack_start(panel.widget(), false, false, 0);
         window.add(&root);
-        window.set_default_size(default_width(), default_height());
+        root.show_all(); // hidden widgets have no width; the window itself is shown by `present`
+        window.set_default_size(default_width(panel.widget()), default_height());
 
         let inner = Rc::new(Inner {
             window,
@@ -215,31 +216,57 @@ impl Inner {
     }
 }
 
-fn default_width() -> i32 {
-    WIN_W as i32 + 2 * STAGE_PADDING + PANEL_W
+/// The tree beside the panel, which is wider than usual with large text; not wider than the screen (the tree then
+/// scrolls).
+fn default_width(panel: &gtk::Box) -> i32 {
+    let want = WIN_W as i32 + 2 * STAGE_PADDING + panel.preferred_width().1.max(PANEL_W);
+    screen_size().map_or(want, |(w, _)| want.min(w))
 }
 
 /// Tall enough for the tree and the chest, but not taller than the screen (they then scroll).
 fn default_height() -> i32 {
     let want = CHEST_H.max(WIN_H as i32 + 2 * STAGE_PADDING);
-    let screen = gdk::Display::default()
-        .and_then(|d| d.primary_monitor().or_else(|| d.monitor(0)))
-        .map(|m| m.geometry().height());
-    screen.map_or(want, |h| want.min((h - 90).max(480)))
+    screen_size().map_or(want, |(_, h)| want.min((h - 90).max(480)))
+}
+
+/// The size of the monitor the window most likely opens on.
+fn screen_size() -> Option<(i32, i32)> {
+    let d = gdk::Display::default()?;
+    let g = d.primary_monitor().or_else(|| d.monitor(0))?.geometry();
+    Some((g.width(), g.height()))
 }
 
 /// Load `style.css`. GTK 3 applies a provider added to one widget's style context to that widget alone, not to its
 /// children, so it is added for the screen; every selector in it starts with `.xmas-chest-ui`, so it styles this window's
 /// content only, and the provider is removed when the window is closed.
 fn install_style() -> Option<gtk::CssProvider> {
+    let screen = gdk::Screen::default()?;
     let css = gtk::CssProvider::new();
-    if let Err(e) = css.load_from_data(STYLE.as_bytes()) {
+    if let Err(e) = css.load_from_data(style_for(text_scale(&screen)).as_bytes()) {
         eprintln!("xmas-tree: decorator style: {e}");
         return None;
     }
-    let screen = gdk::Screen::default()?;
     gtk::StyleContext::add_provider_for_screen(&screen, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
     Some(css)
+}
+
+/// How much larger than usual the system wants text: 1, or up to 3 with its text scaling on (`gtk-xft-dpi` over 96
+/// dpi). Below 96 is 1 too: macOS counts 72 for ordinary text.
+fn text_scale(screen: &gdk::Screen) -> f64 {
+    let dpi = gtk::Settings::for_screen(screen).map_or(-1, |s| s.gtk_xft_dpi());
+    (f64::from(dpi) / 1024.0 / 96.0).clamp(1.0, 3.0)
+}
+
+/// The style sheet with its text lengths (`13tx`) in pixels.
+fn style_for(scale: f64) -> String {
+    let mut parts = STYLE.split("tx;");
+    let mut css = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let digits = css.len() - css.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+        let n: f64 = css.split_off(css.len() - digits).parse().unwrap_or_default();
+        css.push_str(&format!("{}px;{part}", (n * scale * 10.0).round() / 10.0));
+    }
+    css
 }
 
 #[cfg(test)]
@@ -255,6 +282,25 @@ mod tests {
 
     fn patch(engine: &Rc<RefCell<Engine>>, p: StatePatch) {
         engine.borrow_mut().set(p);
+    }
+
+    /// The panel's text follows the system's text size, and GTK takes the style sheet without a complaint.
+    #[test]
+    fn text_follows_the_systems_size() {
+        assert!(style_for(1.0).contains("font-size: 13px;"));
+        assert!(style_for(1.5).contains("font-size: 19.5px;"));
+        assert!(!style_for(1.0).lines().any(|l| l.contains("tx;")));
+        on_gtk_thread(|| {
+            let css = gtk::CssProvider::new();
+            let errors = Rc::new(Cell::new(0));
+            let n = errors.clone();
+            css.connect_parsing_error(move |_, _, e| {
+                eprintln!("{e}");
+                n.set(n.get() + 1);
+            });
+            css.load_from_data(style_for(1.25).as_bytes()).expect("it loads");
+            assert_eq!(errors.get(), 0);
+        });
     }
 
     #[test]

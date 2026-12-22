@@ -39,6 +39,8 @@
 @define-color shade_40 rgba(0, 0, 0, 0.4);
 @define-color shade_50 rgba(0, 0, 0, 0.5);
 
+/* `tx` is a length that grows with the system's text size: `install_style` turns it into `px`. */
+
 /* nothing of the system's theme in here */
 .xmas-chest-ui * { all: unset; }
 
@@ -47,14 +49,14 @@
   color: @snow;
   font-family: "Gabarito", "Cantarell", "Segoe UI", "Helvetica Neue", sans-serif;
   font-weight: 500;
-  font-size: 13px;
+  font-size: 13tx;
 }
 .xmas-chest-ui .stage { padding: 8px; }
 
 /* ---- the chest */
 .xmas-chest-ui .chest { background-color: @red_lo; border-left: 2px solid @red_deep; }
 .xmas-chest-ui .cornice { background-color: @red; padding: 9px 12px 7px 14px; box-shadow: inset 0 2px 0 @red_hi; }
-.xmas-chest-ui .title { font-weight: 800; font-size: 19px; letter-spacing: 0.2px; }
+.xmas-chest-ui .title { font-weight: 800; font-size: 19tx; letter-spacing: 0.2px; }
 .xmas-chest-ui .band { background-color: @red; border-bottom: 4px solid @red_deep; padding: 0 0 7px 0; }
 .xmas-chest-ui .drawers { padding: 7px 8px 6px 8px; }
 .xmas-chest-ui .plinth {
@@ -78,7 +80,7 @@
   padding: 5px 12px 5px 10px;
   box-shadow: inset 0 3px 0 @red_edge, inset 0 -2px 0 @red_edge;
 }
-.xmas-chest-ui .front .name { font-weight: 700; font-size: 17px; letter-spacing: 0.2px; }
+.xmas-chest-ui .front .name { font-weight: 700; font-size: 17tx; letter-spacing: 0.2px; }
 /* pulled out: what is left is the opening in the chest */
 .xmas-chest-ui .front.open {
   background-color: @red_deep;
@@ -132,7 +134,9 @@
   40% { padding: 19px 10px 7px 10px; }
   100% { padding: 14px 10px 12px 10px; }
 }
-.xmas-chest-ui .hint { font-size: 12px; color: @sage; }
+.xmas-chest-ui .row .caption { min-width: 76tx; }
+.xmas-chest-ui .row .readout { min-width: 58tx; }
+.xmas-chest-ui .hint { font-size: 12tx; color: @sage; }
 .xmas-chest-ui .value {
   font-weight: 700;
   font-feature-settings: "tnum";
@@ -147,7 +151,7 @@
   background-color: @bone;
   color: @ink;
   font-weight: 700;
-  font-size: 14px;
+  font-size: 14tx;
   border-radius: 6px;
   padding: 7px 6px 12px 6px;
   box-shadow: inset 0 2px 0 @snow_hi, inset 0 -5px 0 @bone_edge;
@@ -161,7 +165,7 @@
   box-shadow: inset 0 3px 0 @bone_edge, inset 0 -1px 0 @bone_edge;
   transition: none;
 }
-.xmas-chest-ui .key.small { font-size: 13px; padding: 4px 10px 8px 10px; }
+.xmas-chest-ui .key.small { font-size: 13tx; padding: 4px 10px 8px 10px; }
 .xmas-chest-ui .key.small:active { padding: 4px 10px 4px 10px; }
 .xmas-chest-ui .key.brass { background-color: @gold; box-shadow: inset 0 2px 0 @gold_hi, inset 0 -5px 0 @gold_lo; }
 .xmas-chest-ui .key.brass:hover { background-color: @gold_warm; }
@@ -212,6 +216,11 @@
   from { box-shadow: inset 0 3px 0 @green_deep, inset 0 0 0 4px @gold_hi; }
   to { box-shadow: inset 0 3px 0 @green_deep, inset 0 0 0 1px @gold_lo; }
 }
+.xmas-chest-ui .latch:checked:active {
+  margin: 5px 0 0 0;
+  padding: 6px 6px 5px 8px;
+  box-shadow: inset 0 5px 0 @green_deep, inset 0 0 0 1px @gold_lo;
+}
 .xmas-chest-ui .latch:disabled {
   background-color: @green;
   color: @sage;
@@ -235,9 +244,10 @@
   background-color: @snow_hi;
 }
 /* the lamp above, a picture and the name below */
-.xmas-chest-ui .latch.tile { padding: 4px 3px 9px 3px; font-size: 12px; }
+.xmas-chest-ui .latch.tile { padding: 4px 3px 9px 3px; font-size: 12tx; }
 .xmas-chest-ui .latch.tile:active { padding: 4px 3px 5px 3px; }
 .xmas-chest-ui .latch.tile:checked { padding: 4px 3px 6px 3px; }
+.xmas-chest-ui .latch.tile:checked:active { padding: 4px 3px 4px 3px; }
 
 /* ---- the ornaments' carton: a compartment for each */
 .xmas-chest-ui .chip {
@@ -245,7 +255,7 @@
   color: @snow;
   border-radius: 4px;
   padding: 5px 2px 4px 2px;
-  font-size: 12px;
+  font-size: 12tx;
   box-shadow: inset 0 4px 4px @shade_50, inset 0 -1px 0 @green_hi;
   transition: background-color 120ms ease-out, padding 90ms ease-out, box-shadow 120ms ease-out;
 }
@@ -331,7 +341,7 @@
   background-color: @red_lo;
 }
 .xmas-chest-ui .tag .indent { margin-left: 24px; }
-.xmas-chest-ui .tag .selname { font-size: 16px; font-weight: 800; }
+.xmas-chest-ui .tag .selname { font-size: 16tx; font-weight: 800; }
 .xmas-chest-ui .tag .hint { color: @ink_soft; }
 .xmas-chest-ui .tag .swatch { border-color: @bone_edge; min-width: 18px; min-height: 18px; }
 .xmas-chest-ui .tag .swatch:hover { border-color: @ink_soft; }
@@ -344,6 +354,7 @@
 .xmas-chest-ui .tag .key:hover { background-color: @red_warm; }
 .xmas-chest-ui .tag .key:active { box-shadow: inset 0 3px 0 @red_edge; }
 .xmas-chest-ui .tag .key.quiet { background-color: @ink_soft; box-shadow: inset 0 2px 0 @ink_top, inset 0 -4px 0 @ink; }
+.xmas-chest-ui .tag .key.quiet:hover { background-color: @ink_top; }
 .xmas-chest-ui .tag .key.quiet:active { box-shadow: inset 0 3px 0 @ink; }
 
 /* ---- scrollbars (a window too small for the chest or the tree) */

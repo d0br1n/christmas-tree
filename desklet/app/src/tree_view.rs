@@ -1438,7 +1438,7 @@ mod tests {
                         let mut ink =
                             (0..crate::desklet::WIN_H as usize).filter(|&y| (col * 5..col * 5 + 5).any(|x| gold(x, y)));
                         if let Some(top) = ink.next() {
-                            heights.push(ink.last().unwrap_or(top) + 1 - top);
+                            heights.push(ink.next_back().unwrap_or(top) + 1 - top);
                         }
                     }
                     e.undo_strand();
