@@ -60,7 +60,7 @@ jobs:
           chmod +x "$mm"
           prefix="$RUNNER_TEMP/gtk"
           "$mm" create -y -q -r "$RUNNER_TEMP/mamba" -p "$prefix" --override-channels -c conda-forge \
-              gtk3=3.24.52 pkg-config adwaita-icon-theme zlib expat
+              gtk3=3.24.52 pkg-config adwaita-icon-theme zlib expat libintl-devel
           {
             echo "PKG_CONFIG=$prefix/bin/pkg-config"
             echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig:$prefix/share/pkgconfig"
