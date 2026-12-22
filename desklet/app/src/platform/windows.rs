@@ -15,11 +15,12 @@ use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
 };
 use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
+use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetShellWindow,
-    GetWindowRect, HWND_BOTTOM, IsIconic, IsWindow, IsWindowVisible, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SetForegroundWindow, SetWindowPos, WINDOWPOS, WM_ENDSESSION, WM_MOUSEACTIVATE, WM_WINDOWPOSCHANGING,
-    WindowFromPoint,
+    ASFW_ANY, AllowSetForegroundWindow, EVENT_SYSTEM_FOREGROUND, GA_ROOT, GetAncestor, GetCursorPos,
+    GetForegroundWindow, GetShellWindow, GetWindowRect, HWND_BOTTOM, IsIconic, IsWindow, IsWindowVisible, MSG,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, WINDOWPOS,
+    WINEVENT_OUTOFCONTEXT, WM_ENDSESSION, WM_WINDOWPOSCHANGING, WindowFromPoint,
 };
 
 use super::{autostart, font_files, lock, paths, second_launch};
@@ -121,8 +122,6 @@ unsafe extern "C" fn filter(
                     pos.hwndInsertAfter = HWND_BOTTOM;
                 }
             }
-            // a click on the widget activates it: this is the last moment to see who had the foreground
-            WM_MOUSEACTIVATE => remember_foreground(msg.hwnd),
             WM_ENDSESSION if msg.wParam != 0 => {
                 if let Some(f) = SESSION_END.with(|s| s.borrow().clone()) {
                     f();
@@ -146,6 +145,9 @@ pub fn setup_window(window: &gtk::ApplicationWindow) {
         if let Some(gw) = w.window() {
             // SAFETY: a realized window on the GTK thread; the filter takes no data and lives for the program
             unsafe { gdk::ffi::gdk_window_add_filter(gw.to_glib_none().0, Some(filter), ptr::null_mut()) };
+        }
+        if let Some(widget) = hwnd_of(w) {
+            watch_foreground(widget);
         }
     });
     window.connect_map(|w| {
@@ -174,18 +176,40 @@ fn hwnd_of(window: &impl IsA<gtk::Widget>) -> Option<HWND> {
         .map(|gw| unsafe { gdk_win32_window_get_impl_hwnd(gw.to_glib_none().0) })
 }
 
-/// Note the foreground window, unless the widget has it already.
-fn remember_foreground(widget: HWND) {
-    // SAFETY: a plain call
-    let front = unsafe { GetForegroundWindow() };
-    if front != widget && !front.is_null() {
+thread_local! {
+    static WIDGET: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
+    /// The window other than the widget that had the foreground last.
+    static BEFORE_MENU: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
+}
+
+fn remember_foreground(front: HWND) {
+    if !front.is_null() && front != WIDGET.get() {
         BEFORE_MENU.set(front);
     }
 }
 
-thread_local! {
-    /// Who had the foreground before the widget took it, by the click on it or for its menu.
-    static BEFORE_MENU: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
+/// Runs on the GTK thread, from its message loop.
+unsafe extern "system" fn foreground_changed(_: HWINEVENTHOOK, _: u32, front: HWND, _: i32, _: i32, _: u32, _: u32) {
+    remember_foreground(front);
+}
+
+/// Be told of every foreground change, for [`before_menu`] to know whom the menu takes it from. Asking at the click is
+/// too late: the widget can have the foreground by then.
+fn watch_foreground(widget: HWND) {
+    WIDGET.set(widget);
+    // SAFETY: an out-of-context hook with a function that lives as long as the program; never removed
+    unsafe {
+        remember_foreground(GetForegroundWindow());
+        SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            ptr::null_mut(),
+            Some(foreground_changed),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        );
+    }
 }
 
 /// GDK's menu grab is `SetCapture`, which for a background window ends at its own thread's windows: a click elsewhere
@@ -194,7 +218,6 @@ thread_local! {
 /// the menu closes: a window another program opens would otherwise go under the tree.
 pub fn before_menu(window: &gtk::ApplicationWindow, menu: &gtk::Menu) {
     let Some(widget) = hwnd_of(window) else { return };
-    remember_foreground(widget); // a menu that no click opened
     // SAFETY: a plain call
     unsafe { SetForegroundWindow(widget) };
     menu.connect_deactivate(move |menu| {
