@@ -717,7 +717,7 @@ fn attach_shm(w: &impl IsA<gtk::Widget>, shm: &RefCell<Option<Direct>>, renderer
         .and_then(|gw| Direct::new(&gw, WIN_W as usize, WIN_H as usize))
     {
         // SAFETY: the segment holds WIN_W x WIN_H u32s and lives in `shm` until `detach_shm` takes the buffer back
-        // first; only the renderer writes to it, and the X server reads it only inside `Shm::put` (which waits for
+        // first; only the renderer writes to it, and the X server reads it only inside `Direct::put` (which waits for
         // it), between draws.
         unsafe { renderer.borrow_mut().lend_output(made.pixels()) };
         *shm.borrow_mut() = Some(made);

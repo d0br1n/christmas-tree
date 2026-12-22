@@ -49,8 +49,8 @@ jobs:
         if: matrix.name == 'macos-arm64'
         run: brew install gtk+3 pkgconf
 
-      # Homebrew has no Intel bottles for this stack any more (it would build 32 formulae from source, past the job's
-      # time limit), so Intel takes the prebuilt Quartz GTK from conda-forge
+      # Homebrew has no Intel bottles for this stack any more (it starts building 32 formulae from source), so Intel
+      # takes the prebuilt Quartz GTK from conda-forge
       - name: GTK (macOS x86_64, conda-forge)
         if: matrix.name == 'macos-x86_64'
         run: |

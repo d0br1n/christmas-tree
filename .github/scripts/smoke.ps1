@@ -1,6 +1,7 @@
 # Smoke check (Windows): the built widget has no console, starts, draws its first frame, stays up as a tool window
 # that goes back to the bottom when another program raises it, and a second launch opens the decorator in it and leaves.
-# Uses a scratch config directory.
+# The save file goes to a scratch directory, but FOR CI ONLY: it moves the mouse, presses keys, minimises windows that
+# cover the widget, and switches "Start at login" on and off in the real HKCU Run key.
 param([Parameter(Mandatory)][string]$Bin)
 $ErrorActionPreference = 'Stop'
 $Bin = (Resolve-Path $Bin).Path
