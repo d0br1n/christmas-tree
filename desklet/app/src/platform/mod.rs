@@ -110,5 +110,7 @@ impl MoveDrag {
         None
     }
 
-    pub fn end(&self, _: &gtk::ApplicationWindow) {}
+    pub fn end(&self, _: &gtk::ApplicationWindow, _: &gtk::gdk::EventButton) -> Option<(i32, i32)> {
+        None
+    }
 }

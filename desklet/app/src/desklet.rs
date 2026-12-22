@@ -337,7 +337,7 @@ impl DeskletWindow {
             let d = desklet.clone();
             desklet.window.connect_button_release_event(move |_, ev| {
                 if ev.button() == 1 {
-                    d.on_release();
+                    d.on_release(ev);
                 }
                 glib::Propagation::Proceed
             });
@@ -491,14 +491,16 @@ impl DeskletWindow {
         self.redraw_held();
     }
 
-    fn on_release(&self) {
+    fn on_release(&self, ev: &gdk::EventButton) {
         match self.drag.take() {
             Some(Drag::Rotate { moved: true, .. }) => {
                 // dragging rebuilt the point cloud; the still tree does not need it
                 self.engine.borrow_mut().trim_memory();
             }
             Some(Drag::Move(m)) => {
-                m.end(&self.window);
+                if let Some((x, y)) = m.end(&self.window, ev) {
+                    self.saver.set_position(x, y);
+                }
                 self.end_move_mode();
             }
             _ => {}

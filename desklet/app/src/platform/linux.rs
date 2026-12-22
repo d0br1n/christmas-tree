@@ -169,8 +169,6 @@ thread_local! {
     static PLACEMENT: Cell<Placement> = const { Cell::new(Placement::Window) };
     /// Where the window was last put (a layer surface: in the coordinates of the whole layout).
     static PLACED: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
-    /// A move was sent to the compositor and no frame has been drawn since: pointer events still use the old place.
-    static IN_FLIGHT: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Put the window at `(x, y)`.
@@ -220,7 +218,6 @@ pub struct MoveDrag {
 
 impl MoveDrag {
     pub fn begin(window: &gtk::ApplicationWindow, event: &gdk::EventButton) -> MoveDrag {
-        IN_FLIGHT.set(false);
         let (grab, start) = match PLACEMENT.get() {
             Placement::Window => (event.root(), window.position()),
             Placement::Requested => (event.root(), PLACED.get()),
@@ -230,60 +227,39 @@ impl MoveDrag {
     }
 
     /// Follow the pointer. Returns the new position when the caller has to save it (no configure event will).
+    ///
+    /// A layer surface stays put until the release: compositors disagree on where the pointer is inside a surface
+    /// that moves under a held button (sway counts from where it was at the press, labwc from where it is now).
     pub fn motion(&self, window: &gtk::ApplicationWindow, event: &gdk::EventMotion) -> Option<(i32, i32)> {
-        if PLACEMENT.get() != Placement::Layer {
-            let (rx, ry) = event.root();
-            let new = (
-                self.start.0 + (rx - self.grab.0).round() as i32,
-                self.start.1 + (ry - self.grab.1).round() as i32,
-            );
-            window.move_(new.0, new.1);
-            PLACED.set(new);
-            return (PLACEMENT.get() == Placement::Requested).then_some(new);
-        }
-        // The pointer's place inside the surface says how far the surface is behind it. That is only true once the
-        // compositor has applied the last move, so events are skipped until a frame after it.
-        if IN_FLIGHT.get() {
+        if PLACEMENT.get() == Placement::Layer {
             return None;
         }
-        let (px, py) = event.position();
-        let (dx, dy) = ((px - self.grab.0).round() as i32, (py - self.grab.1).round() as i32);
-        if (dx, dy) == (0, 0) {
-            return None;
-        }
-        let (x, y) = PLACED.get();
-        let new = (x + dx, y + dy);
+        let new = self.follow(event.root());
+        window.move_(new.0, new.1);
         PLACED.set(new);
-        if let Some(lib) = layer::lib() {
-            // margins stay relative to the output the drag began on, until it ends
-            let origin = window
-                .window()
-                .and_then(|w| window.display().monitor_at_window(&w))
-                .map_or((0, 0), |m| (m.geometry().x(), m.geometry().y()));
-            lib.set_position(window.upcast_ref(), new.0 - origin.0, new.1 - origin.1);
+        (PLACEMENT.get() == Placement::Requested).then_some(new)
+    }
+
+    /// The button was released: a layer surface moves now, by the way the pointer went. Returns the position to save,
+    /// as `motion` does.
+    pub fn end(&self, window: &gtk::ApplicationWindow, event: &gdk::EventButton) -> Option<(i32, i32)> {
+        if PLACEMENT.get() != Placement::Layer {
+            return None;
         }
-        IN_FLIGHT.set(true);
-        window.queue_draw();
-        let frames = Cell::new(0);
-        window.add_tick_callback(move |_, _| {
-            frames.set(frames.get() + 1);
-            if frames.get() < 2 {
-                return glib::ControlFlow::Continue;
-            }
-            IN_FLIGHT.set(false);
-            glib::ControlFlow::Break
-        });
+        let new = self.follow(event.position());
+        if new == self.start {
+            return None;
+        }
+        place(window, new.0, new.1);
         Some(new)
     }
 
-    /// The button was released: a layer surface now moves to the output it is on.
-    pub fn end(&self, window: &gtk::ApplicationWindow) {
-        if PLACEMENT.get() == Placement::Layer {
-            let (x, y) = PLACED.get();
-            if (x, y) != self.start {
-                place(window, x, y);
-            }
-        }
+    /// Where the window goes when the pointer is at `pointer` (in the same coordinates as `grab`).
+    fn follow(&self, pointer: (f64, f64)) -> (i32, i32) {
+        (
+            self.start.0 + (pointer.0 - self.grab.0).round() as i32,
+            self.start.1 + (pointer.1 - self.grab.1).round() as i32,
+        )
     }
 }
 
