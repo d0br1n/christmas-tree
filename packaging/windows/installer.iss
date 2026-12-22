@@ -62,11 +62,12 @@ end;
 { The running processes whose program is under the install directory (never matched by image name alone). }
 function AppProcesses(var Ids: TArrayOfInteger): Integer;
 var
-  Service, Found, Process: Variant;
+  Locator, Service, Found, Process: Variant;
   I: Integer;
 begin
   Result := 0;
-  Service := CreateOleObject('WbemScripting.SWbemLocator').ConnectServer('.', 'root\CIMV2');
+  Locator := CreateOleObject('WbemScripting.SWbemLocator');
+  Service := Locator.ConnectServer('.', 'root\CIMV2');
   Found := Service.ExecQuery('SELECT ProcessId, ExecutablePath FROM Win32_Process');
   for I := 0 to Found.Count - 1 do
   begin

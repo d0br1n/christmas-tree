@@ -422,7 +422,8 @@ def brew_package(package, licences, sources):
     found, local = brew_sources(formula.read_text())
     if local:
         receipt = json.loads((keg / "INSTALL_RECEIPT.json").read_text())
-        head = receipt["source"]["tap_git_head"]
+        # bottles installed through Homebrew's API record no tap commit; the tap's current one holds the same patch
+        head = receipt["source"].get("tap_git_head") or "HEAD"
         for path in local:
             out = sources / "recipe" / path
             out.parent.mkdir(parents=True, exist_ok=True)
