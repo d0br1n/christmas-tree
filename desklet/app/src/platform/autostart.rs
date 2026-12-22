@@ -9,14 +9,36 @@ use std::path::{Path, PathBuf};
 use super::APP_ID;
 
 /// The running program, as an autostart entry should name it. On Linux a binary replaced while running (by
-/// `install.sh`) reads back as `path (deleted)`.
+/// `install.sh`) reads back as `path (deleted)`. Inside an AppImage the program is at a mount point that is gone after
+/// it quits, so the AppImage file is named instead.
 pub fn exe_path() -> io::Result<String> {
     let exe = std::env::current_exe()?;
+    let var = |name| std::env::var_os(name).map(PathBuf::from);
+    let exe = appimage(&exe, var("APPIMAGE"), var("APPDIR")).unwrap_or(exe);
     let s = exe
         .into_os_string()
         .into_string()
         .map_err(|_| io::Error::other("the program's path is not Unicode"))?;
     Ok(s.strip_suffix(" (deleted)").map(str::to_owned).unwrap_or(s))
+}
+
+/// The AppImage file this program runs from. `APPIMAGE` is inherited by everything an AppImage starts (a terminal, a
+/// launcher), so it counts only when the program itself is inside that AppImage's `APPDIR`.
+fn appimage(exe: &Path, image: Option<PathBuf>, appdir: Option<PathBuf>) -> Option<PathBuf> {
+    let (image, appdir) = (image?, appdir?);
+    (image.is_absolute() && appdir.is_absolute() && exe.starts_with(&appdir)).then_some(image)
+}
+
+/// Why a macOS program path will not be there at the next login: Gatekeeper runs a quarantined app from a random
+/// read-only copy ("translocation"), and a disk image is gone once ejected. `read_only` is about the volume holding it.
+pub fn unstable_location(exe: &str, read_only: bool) -> Option<&'static str> {
+    if exe.contains("/AppTranslocation/") {
+        Some("macOS is running it from a temporary copy")
+    } else if exe.starts_with("/Volumes/") && read_only {
+        Some("it is running from the disk image")
+    } else {
+        None
+    }
 }
 
 /// `Exec=` value for a program path, per the Desktop Entry spec: quoted when it holds a reserved character (inside the
@@ -141,6 +163,34 @@ pub fn remove_entry(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn an_appimage_is_named_only_for_a_program_inside_it() {
+        let (image, dir) = (PathBuf::from("/h/x.AppImage"), PathBuf::from("/tmp/.mount_x"));
+        let inside = Path::new("/tmp/.mount_x/usr/bin/xmas-tree");
+        assert_eq!(
+            appimage(inside, Some(image.clone()), Some(dir.clone())),
+            Some(image.clone())
+        );
+        // another AppImage started this program
+        assert_eq!(
+            appimage(Path::new("/usr/bin/xmas-tree"), Some(image.clone()), Some(dir)),
+            None
+        );
+        assert_eq!(appimage(inside, Some(image.clone()), None), None);
+        assert_eq!(appimage(inside, Some(image), Some(PathBuf::new())), None);
+    }
+
+    #[test]
+    fn a_disk_image_or_translocated_path_is_refused() {
+        let app = "Xmas Tree.app/Contents/MacOS/xmas-tree";
+        assert!(unstable_location(&format!("/Volumes/Xmas Tree/{app}"), true).is_some());
+        assert!(unstable_location(&format!("/private/var/folders/a/T/AppTranslocation/1-2/d/{app}"), true).is_some());
+        // an app installed on a second, writable disk stays put
+        assert_eq!(unstable_location(&format!("/Volumes/Data/{app}"), false), None);
+        assert_eq!(unstable_location(&format!("/Applications/{app}"), false), None);
+    }
 
     #[test]
     fn exec_is_quoted_only_when_it_has_to_be() {
