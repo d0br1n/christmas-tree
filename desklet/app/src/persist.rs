@@ -1,4 +1,4 @@
-//! The save file `~/.config/xmas-tree/tree.json`: the engine's [`SaveFile`](engine::SaveFile) plus the app's own
+//! The save file `tree.json` (`~/.config/xmas-tree/` on Linux, see `platform::paths`): the engine's [`SaveFile`](engine::SaveFile) plus the app's own
 //! `app` section (the desklet's position), the debounced [`Saver`], and the rules that keep the widget on a monitor.
 
 use std::cell::{Cell, RefCell};
@@ -11,6 +11,8 @@ use std::time::Duration;
 use engine::{Engine, EngineOptions, SaveFile};
 use serde::Serialize;
 use serde_json::Value;
+
+use crate::platform;
 
 /// A change is written this long after the first one that is not saved yet (the brief: "debounced 1 s", and the
 /// constraints: "written <= 1 s after a change", so a little under a second).
@@ -85,14 +87,9 @@ struct FileOut<'a> {
     save: &'a SaveFile,
 }
 
-/// `$XDG_CONFIG_HOME/xmas-tree/tree.json`, `~/.config/xmas-tree/tree.json` when it is not set (or not absolute).
+/// `tree.json` in the system's config directory (see `platform::paths`).
 pub fn config_path() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .unwrap_or_else(|| PathBuf::from(".config"));
-    base.join("xmas-tree").join("tree.json")
+    platform::config_dir().join("tree.json")
 }
 
 /// Read the save file. A missing file gives the default tree (64 ornaments); an unreadable one (not JSON, not an

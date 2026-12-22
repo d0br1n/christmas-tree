@@ -1,8 +1,6 @@
 //! The desklet window: a borderless 800 x 833 GTK3 window that shows the Rust renderer's picture.
 //!
-//! Window recipe from `docs/superpowers/specs/2026-12-18-window-spike-results.md` and its Task 16b addendum (type hint
-//! `Dock` + keep-below, so Muffin keeps it below every normal window but above `nemo-desktop`, out of the taskbar and
-//! alt-tab, on every workspace, and it survives Show Desktop).
+//! What keeps it below every normal window is the system's business: `platform::setup_window`.
 
 use std::cell::{Cell, RefCell};
 use std::f64::consts::{PI, TAU};
@@ -16,19 +14,13 @@ use gtk::prelude::*;
 use render::{DamageMode, Renderer};
 
 use crate::persist::{self, Rect, Saver};
-use crate::xshm::Shm;
+use crate::platform::{self, Direct};
 
 /// Window size in pixels (the renderer needs a multiple of 160 wide: 5 px cells).
 pub const WIN_W: u32 = 800;
 pub const WIN_H: u32 = 833;
 /// Radius of the rounded window corners.
 const CORNER_RADIUS: i32 = 10;
-
-/// The window's type hint. `Dock` with `keep_below` puts the window in Muffin's bottom layer, above the `Desktop` layer
-/// that `nemo-desktop` (the desktop-icons window) lives in. With the `Desktop` type both windows share a layer and
-/// Muffin raises `nemo-desktop` above the desklet whenever the empty desktop is clicked, hiding the tree.
-/// No struts are set, so the dock reserves no screen space.
-const TYPE_HINT: gdk::WindowTypeHint = gdk::WindowTypeHint::Dock;
 
 /// The damage sent to the display each frame: one bounding box. Through MIT-SHM, still tree, AC (tools/measure.sh,
 /// 60 s, two interleaved runs each, total = app + Xorg + cinnamon extra): one box (~99.5 % of the window) 7.55 /
@@ -241,8 +233,8 @@ pub struct DeskletWindow {
     held: Rc<Cell<Option<i64>>>,
     /// The frame timer is armed (it is not while frozen or held).
     armed: Rc<Cell<bool>>,
-    /// Frames go straight to the X window through MIT-SHM once it is mapped (see `xshm`); GTK's redraw otherwise.
-    shm: Rc<RefCell<Option<Shm>>>,
+    /// Frames go straight to the X window through MIT-SHM once it is mapped (X11; see `platform`); GTK's redraw otherwise.
+    shm: Rc<RefCell<Option<Direct>>>,
     saver: Rc<Saver>,
     hooks: Rc<Hooks>,
     drag: Rc<Cell<Option<Drag>>>,
@@ -272,6 +264,10 @@ impl DeskletWindow {
         desklet
     }
 
+    pub fn window(&self) -> &gtk::ApplicationWindow {
+        &self.window
+    }
+
     /// The window, with its first frame drawn, not shown yet (tests use it as is).
     pub(crate) fn build(
         app: &gtk::Application,
@@ -285,11 +281,7 @@ impl DeskletWindow {
         window.set_decorated(false);
         window.set_resizable(false);
         window.set_default_size(WIN_W as i32, WIN_H as i32);
-        window.set_type_hint(TYPE_HINT);
-        window.set_skip_taskbar_hint(true);
-        window.set_skip_pager_hint(true);
-        window.stick();
-        window.set_keep_below(true);
+        platform::setup_window(&window);
         let (x, y) = start_position(saver.position());
         window.move_(x, y);
         // NB: no set_app_paintable(): it makes GTK skip the CSS background and the window renders black.
@@ -570,15 +562,24 @@ impl DeskletWindow {
                 w.set_cursor(gdk::Cursor::for_display(&w.display(), gdk::CursorType::Fleur).as_ref());
             }
         });
+        let login = gtk::CheckMenuItem::with_label("Start at login");
+        login.set_active(platform::autostart_enabled()); // before `toggled` is connected
+        login.connect_toggled(|i| {
+            if let Err(e) = platform::set_autostart(i.is_active()) {
+                eprintln!("xmas-tree: cannot change start at login: {e}");
+            }
+        });
         let quit = gtk::MenuItem::with_label("Quit");
         let hooks = self.hooks.clone();
         quit.connect_activate(move |_| (hooks.quit)());
         menu.append(&decorate);
         menu.append(&spin);
         menu.append(&mv);
+        menu.append(&login);
         menu.append(&gtk::SeparatorMenuItem::new());
         menu.append(&quit);
         menu.show_all();
+        platform::before_menu(&self.window);
         menu.popup_at_pointer(Some(ev));
         *self.menu.borrow_mut() = Some(menu);
     }
@@ -706,14 +707,17 @@ fn primary_monitor() -> Option<Rect> {
 }
 
 /// Draw the frames into a shared-memory image shown with MIT-SHM, if the window's display can take one (see
-/// [`Shm::new`]); otherwise frames keep going through GTK's redraw. `XMAS_NO_SHM=1` keeps GTK's path.
-fn attach_shm(w: &impl IsA<gtk::Widget>, shm: &RefCell<Option<Shm>>, renderer: &RefCell<Renderer>) {
+/// `platform::Direct`); otherwise frames keep going through GTK's redraw. `XMAS_NO_SHM=1` keeps GTK's path.
+fn attach_shm(w: &impl IsA<gtk::Widget>, shm: &RefCell<Option<Direct>>, renderer: &RefCell<Renderer>) {
     if shm.borrow().is_some() || std::env::var_os("XMAS_NO_SHM").is_some() {
         return;
     }
-    if let Some(made) = w.window().and_then(|gw| Shm::new(&gw, WIN_W as usize, WIN_H as usize)) {
+    if let Some(made) = w
+        .window()
+        .and_then(|gw| Direct::new(&gw, WIN_W as usize, WIN_H as usize))
+    {
         // SAFETY: the segment holds WIN_W x WIN_H u32s and lives in `shm` until `detach_shm` takes the buffer back
-        // first; only the renderer writes to it, and the X server reads it only inside `Shm::put` (which waits for
+        // first; only the renderer writes to it, and the X server reads it only inside `Direct::put` (which waits for
         // it), between draws.
         unsafe { renderer.borrow_mut().lend_output(made.pixels()) };
         *shm.borrow_mut() = Some(made);
@@ -721,7 +725,7 @@ fn attach_shm(w: &impl IsA<gtk::Widget>, shm: &RefCell<Option<Shm>>, renderer: &
 }
 
 /// Take the picture back into the renderer's own buffer and drop the shared-memory image (if any).
-fn detach_shm(shm: &RefCell<Option<Shm>>, renderer: &RefCell<Renderer>) {
+fn detach_shm(shm: &RefCell<Option<Direct>>, renderer: &RefCell<Renderer>) {
     if shm.borrow().is_some() {
         renderer.borrow_mut().reclaim_output();
         shm.borrow_mut().take();
@@ -762,17 +766,15 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn window_type_is_dock_not_desktop() {
-        // `Desktop` shares Muffin's layer with nemo-desktop, which then covers the tree after a click on the desktop.
-        assert_eq!(TYPE_HINT, gdk::WindowTypeHint::Dock);
-    }
-
-    #[test]
     fn frame_index_is_wall_clock() {
+        // a busy machine oversleeps, so the frames are bounded by the clock read around them
+        let before = unix_ms_now();
         let a = frame_index_now();
         std::thread::sleep(Duration::from_millis(120));
         let b = frame_index_now();
-        assert!((2..=3).contains(&(b - a)), "a={a} b={b}");
+        let after = unix_ms_now();
+        assert!(b - a >= 2, "a={a} b={b}");
+        assert!(a >= frame_index_at(before) && b <= frame_index_at(after), "a={a} b={b}");
         assert_eq!(frame_index_at(1_700_000_000_000), 34_000_000_000);
     }
 
