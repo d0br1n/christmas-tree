@@ -23,6 +23,7 @@ pub struct Lib {
     set_margin: unsafe extern "C" fn(Window, c_int, c_int),
     set_exclusive_zone: unsafe extern "C" fn(Window, c_int),
     set_monitor: unsafe extern "C" fn(Window, *mut gdk::ffi::GdkMonitor),
+    set_namespace: unsafe extern "C" fn(Window, *const c_char),
 }
 
 unsafe extern "C" {
@@ -63,6 +64,7 @@ fn load() -> Option<Lib> {
         set_margin: symbol!(c"gtk_layer_set_margin"),
         set_exclusive_zone: symbol!(c"gtk_layer_set_exclusive_zone"),
         set_monitor: symbol!(c"gtk_layer_set_monitor"),
+        set_namespace: symbol!(c"gtk_layer_set_namespace"),
     })
 }
 
@@ -77,6 +79,8 @@ impl Lib {
                 return false;
             }
             (self.init_for_window)(w);
+            // KWin takes a surface's window type from its namespace, and *Show Desktop* hides all but a few types
+            (self.set_namespace)(w, c"desktop".as_ptr());
             (self.set_layer)(w, LAYER_BOTTOM);
             (self.set_anchor)(w, EDGE_LEFT, 1);
             (self.set_anchor)(w, EDGE_TOP, 1);
