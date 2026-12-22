@@ -29,6 +29,29 @@ decisions: `docs/superpowers/specs/2026-12-18-cinnamon-desklet-design.md`.
   `~/.config/xmas-tree/tree.json` (`$XDG_CONFIG_HOME/xmas-tree/tree.json` when that is set), about 1 s after each
   change and on quit. A file that cannot be read is renamed to `tree.json.bad` and the default tree is used.
 
+### Linux desktops
+
+Tested on 2026-12-22 in containers: X11 desktops on a virtual X server (Xvfb), Wayland compositors nested inside one,
+with injected mouse input, software rendering and one 1920 x 1080 screen. Debian 13 packages; sway also on Arch.
+Nobody has tried these on real hardware yet, except Cinnamon on Linux Mint.
+
+| Desktop | Status | How the widget stays on the desktop, and the limits |
+|---|---|---|
+| Cinnamon (X11) | Works | `Dock` window kept below. |
+| Xfce, MATE (X11) | Works | The same. |
+| GNOME on Xorg, Mutter | Works | The same. The desktop-icons extension did not run in the test, so it is untested there. |
+| KDE Plasma (X11), Openbox with pcmanfm (LXQt, LXDE) | Works | `Desktop` window, raised again when the desktop icons cover it (no polling). LXQt and LXDE as whole desktops were not tried. |
+| KDE Plasma (Wayland) | Works | layer-shell; needs `libgtk-layer-shell0`. *Move*: the tree jumps to its new place when you let go. |
+| sway, labwc | Works | The same. *Show Desktop* was not tested (sway has none). |
+| GNOME on Wayland | Works with limits | Through XWayland. With the desktop-icons extension (Ubuntu has it on) the widget gets **no clicks**: run `xmas-tree` again to open the decorator; *Move*, the menu and dragging to turn do not work then. |
+| Wayland compositor with layer-shell, but no `libgtk-layer-shell0` | Works with limits | Falls back to XWayland; on sway the tree then floats like an ordinary window, ignores its place and takes clicks unreliably. Install the library. |
+| i3 and other tiling window managers (X11) | Not supported | The tree floats **above** the tiled windows, including the decorator. It reserves no space. Only i3 was tried. |
+| Weston, other Wayland compositors without layer-shell and XWayland | Not supported | An ordinary window. |
+
+Hyprland was not tested (it did not start in a container). The library is loaded when the program starts, so one binary
+runs with or without it: `sudo apt install libgtk-layer-shell0` (Fedora, Arch: `gtk-layer-shell`). Setting
+`GDK_BACKEND` to a single backend (`x11` or `wayland`) overrides the automatic choice.
+
 ### Build prerequisites
 - The Rust toolchain (via [rustup](https://rustup.rs)); the crates are `engine`, `render` and `app` in one
   workspace under `desklet/`.
