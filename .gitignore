@@ -6,3 +6,8 @@ scratch/
 .superpowers/
 tools/compare/out/
 .claude/
+/build/
+/dist/
+/dist-sources/
+shots/
+__pycache__/

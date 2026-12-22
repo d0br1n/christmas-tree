@@ -1,0 +1,267 @@
+name: release
+
+# Every download, built and then tested on a clean machine. A tag v* also makes a DRAFT release from them; a run without
+# a tag leaves them as workflow artifacts, for trying on a real machine.
+on:
+  workflow_dispatch:
+  push:
+    branches: [compat]
+    tags: ["v*"]
+    paths:
+      - ".github/workflows/release.yml"
+      - ".github/actions/**"
+      - ".github/scripts/**"
+      - "packaging/**"
+      - "desklet/**"
+      - "LICENSE"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-linux:
+    name: build linux-x86_64
+    runs-on: ubuntu-22.04
+    # a bare 22.04: the AppImage takes the GTK libraries installed here, and nothing else should slip in
+    container: ubuntu:22.04
+    timeout-minutes: 60
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Build tools and GTK
+        run: |
+          apt-get update -q
+          apt-get install -qy --no-install-recommends build-essential pkg-config dpkg-dev rpm python3 curl \
+              ca-certificates git file patchelf desktop-file-utils libgtk-3-dev libx11-dev libxext-dev librsvg2-dev \
+              libgirepository1.0-dev libglib2.0-bin libgtk-3-bin shared-mime-info ubuntu-keyring
+          curl -sSf --retry 3 https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: cargo build --release --locked
+        working-directory: desklet
+
+      - name: Package
+        run: packaging/linux/package.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xmas-tree-linux-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sources-appimage
+          path: dist-sources/*
+          if-no-files-found: error
+
+  test-linux:
+    name: test linux-x86_64
+    needs: build-linux
+    # only docker is used: every download is installed into its own clean container
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: xmas-tree-linux-x86_64
+          path: dist
+
+      - name: Test each download in a clean container
+        run: packaging/linux/test.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: shots-linux
+          path: shots
+          if-no-files-found: warn
+
+  build-windows:
+    name: build windows-x86_64
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-gtk
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desklet
+
+      - name: Build
+        run: cargo build --release --locked
+        working-directory: desklet
+
+      - name: Package
+        shell: pwsh
+        run: ./packaging/windows/package.ps1
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xmas-tree-windows-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sources-windows
+          path: dist-sources/*
+          if-no-files-found: error
+
+  test-windows:
+    name: test windows-x86_64
+    needs: build-windows
+    # a fresh machine: no GTK on it
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: xmas-tree-windows-x86_64
+          path: dist
+
+      - name: Test the zip and the installer
+        shell: pwsh
+        run: ./packaging/windows/test.ps1 -Dist dist -Shots shots
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: shots-windows
+          path: shots
+          if-no-files-found: warn
+
+  build-macos:
+    name: build macos-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, os: macos-15 }
+          - { arch: x86_64, os: macos-15-intel }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-gtk
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desklet
+
+      - name: Build
+        run: cargo build --release --locked
+        working-directory: desklet
+
+      - name: Package
+        run: packaging/macos/package.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xmas-tree-macos-${{ matrix.arch }}
+          path: dist/*.dmg
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sources-macos-${{ matrix.arch }}
+          path: dist-sources/*.tar
+          if-no-files-found: error
+
+  test-macos:
+    name: test macos-${{ matrix.arch }}
+    needs: build-macos
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, os: macos-15 }
+          - { arch: x86_64, os: macos-15-intel }
+    # a fresh machine: no GTK installed for this job
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: xmas-tree-macos-${{ matrix.arch }}
+          path: dist
+
+      - name: Test the disk image
+        run: packaging/macos/test.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: shots-macos-${{ matrix.arch }}
+          path: shots
+          if-no-files-found: warn
+
+  release:
+    name: draft release
+    needs: [test-linux, test-windows, test-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{xmas-tree,sources}-*"
+          path: files
+          merge-multiple: true
+
+      - name: Checksums and draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' desklet/app/Cargo.toml | head -1)
+          [[ $TAG == "v$version" || $TAG == "v$version"-* ]] || {
+            echo "tag $TAG does not match version $version in desklet/app/Cargo.toml" >&2
+            exit 1
+          }
+          (cd files && sha256sum -- * >SHA256SUMS)
+          cat files/SHA256SUMS
+          sed "s/@VERSION@/$version/g" packaging/release-notes.md >notes.md
+          # v1.2.3-rc1 and the like must not become "Latest" when the draft is published
+          flags=()
+          [[ $TAG != *-* ]] || flags=(--prerelease)
+          gh release create "$TAG" files/* --repo "$REPO" --draft --verify-tag "${flags[@]}" \
+              --title "xmas-tree $version" --notes-file notes.md

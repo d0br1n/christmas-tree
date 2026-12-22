@@ -157,6 +157,9 @@ unsafe extern "C" fn first_click(
         let window = data as *mut gdk::ffi::GdkWindow;
         let _: () = msg_send![ns_app(), activateIgnoringOtherApps: Bool::YES];
         let _: () = msg_send![ns_window, makeKeyWindow];
+        if std::env::var_os("XMAS_TREE_TRACE").is_some_and(|v| v == "1") {
+            eprintln!("xmas-tree: trace: press passed on to the inactive app");
+        }
 
         // AppKit counts from the bottom left, GDK from the top left
         let (x, y) = (at.x, frame.size.y - at.y);
