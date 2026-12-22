@@ -18,19 +18,23 @@ desktop. On Linux only Cinnamon has been used by a person; other desktops are un
 | Fedora | `xmas-tree-@VERSION@-1.x86_64.rpm` |
 | Any Linux | `xmas-tree-@VERSION@-x86_64.AppImage`, or `xmas-tree-@VERSION@-linux-x86_64.tar.gz` (uses your GTK 3) |
 
+Needs: macOS 15 or later on Apple silicon, macOS 11 or later on Intel; on Linux, glibc 2.35 or newer (Ubuntu 22.04,
+Debian 12, Fedora 36 or newer).
+
 The right-click menu has **Start at login**. It is off until you choose it.
 
 ## First start on Windows
 
 The files are not signed, so Windows shows **"Windows protected your PC"**. Choose **More info**, then **Run anyway**
 ([Microsoft on SmartScreen](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation)).
-If **Smart App Control** is on (some Windows 11 PCs), it blocks unsigned programs and offers no exception for one file.
+If **Smart App Control** is on (some Windows 11 PCs), it blocks unsigned programs that have no reputation yet, and
+this program has none.
 
 ## First start on macOS
 
 The app is not notarised by Apple, so the first start is refused. Drag **Xmas Tree** into **Applications**, open it from
 there, then close the warning. Open **System Settings > Privacy & Security**, scroll down, click **Open Anyway**, and
-confirm ([Apple: open apps safely](https://support.apple.com/en-us/102445)). The button is there for about an hour
+confirm, with your password if asked ([Apple: open apps safely](https://support.apple.com/en-us/102445)). The button is there for about an hour
 after the refused start.
 
 ## Checking a download
