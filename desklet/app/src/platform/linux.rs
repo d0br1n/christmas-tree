@@ -412,7 +412,7 @@ pub fn on_terminate(_window: &gtk::ApplicationWindow, f: Rc<dyn Fn()>) {
 
 pub fn before_present() {}
 
-pub fn before_menu(_window: &gtk::ApplicationWindow) {}
+pub fn before_menu(_window: &gtk::ApplicationWindow, _menu: &gtk::Menu) {}
 
 /// Give freed heap pages back to the system: glibc keeps them otherwise, and the widget's memory budget is measured
 /// with the decorator closed.

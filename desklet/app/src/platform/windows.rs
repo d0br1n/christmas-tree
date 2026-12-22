@@ -1,6 +1,6 @@
 //! Windows.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::io;
 use std::path::PathBuf;
@@ -10,14 +10,15 @@ use std::rc::Rc;
 use glib::translate::ToGlibPtr;
 use gtk::gdk;
 use gtk::prelude::*;
-use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, FALSE, HWND, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, FALSE, HWND, POINT, RECT, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
 };
 use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, HWND_BOTTOM, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SetForegroundWindow, SetWindowPos, WINDOWPOS, WM_ENDSESSION, WM_WINDOWPOSCHANGING,
+    ASFW_ANY, AllowSetForegroundWindow, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetShellWindow,
+    GetWindowRect, HWND_BOTTOM, IsIconic, IsWindow, IsWindowVisible, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SetForegroundWindow, SetWindowPos, WINDOWPOS, WM_ENDSESSION, WM_WINDOWPOSCHANGING, WindowFromPoint,
 };
 
 use super::{autostart, font_files, lock, paths, second_launch};
@@ -162,13 +163,81 @@ pub fn on_terminate(_window: &gtk::ApplicationWindow, f: Rc<dyn Fn()>) {
 
 pub fn before_present() {}
 
+/// The window of a realized GDK window.
+fn hwnd_of(window: &impl IsA<gtk::Widget>) -> Option<HWND> {
+    // SAFETY: a realized GDK window on this thread
+    window
+        .window()
+        .map(|gw| unsafe { gdk_win32_window_get_impl_hwnd(gw.to_glib_none().0) })
+}
+
+thread_local! {
+    /// Who had the foreground when the widget took it for its menu.
+    static BEFORE_MENU: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
+}
+
 /// GDK's menu grab is `SetCapture`, which for a background window ends at its own thread's windows: a click elsewhere
 /// would leave the menu up, and Esc and the arrow keys would go to another program. So the widget is made the
-/// foreground window while its menu is open (the z-order filter keeps it at the bottom).
-pub fn before_menu(window: &gtk::ApplicationWindow) {
-    if let Some(gw) = window.window() {
-        // SAFETY: the HWND of a realized GDK window on this thread
-        unsafe { SetForegroundWindow(gdk_win32_window_get_impl_hwnd(gw.to_glib_none().0)) };
+/// foreground window while its menu is open (the z-order filter keeps it at the bottom), and gives that up again when
+/// the menu closes: a window another program opens would otherwise go under the tree.
+pub fn before_menu(window: &gtk::ApplicationWindow, menu: &gtk::Menu) {
+    let Some(widget) = hwnd_of(window) else { return };
+    // SAFETY: plain calls; a window that is gone only makes them fail
+    unsafe {
+        let front = GetForegroundWindow();
+        if front != widget {
+            BEFORE_MENU.set(front);
+        }
+        SetForegroundWindow(widget);
+    }
+    menu.connect_deactivate(move |menu| {
+        let clicked = clicked_outside(menu);
+        // after the chosen item has done its work: *Decorate…* brings the decorator to the front
+        glib::idle_add_local_once(move || give_foreground_back(widget, clicked));
+    });
+}
+
+/// The window the user clicked to close the menu; `None` when it was closed otherwise (Esc, an item).
+fn clicked_outside(menu: &gtk::Menu) -> Option<HWND> {
+    let kind = gtk::current_event()?.event_type();
+    if !matches!(kind, gdk::EventType::ButtonPress | gdk::EventType::ButtonRelease) {
+        return None;
+    }
+    let menu = hwnd_of(&menu.toplevel()?)?;
+    // SAFETY: out pointers to locals; a window that is gone only makes the calls fail
+    unsafe {
+        let mut at = POINT { x: 0, y: 0 };
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if GetCursorPos(&mut at) == 0 || GetWindowRect(menu, &mut rect) == 0 {
+            return None;
+        }
+        let inside = at.x >= rect.left && at.x < rect.right && at.y >= rect.top && at.y < rect.bottom;
+        (!inside).then(|| GetAncestor(WindowFromPoint(at), GA_ROOT))
+    }
+}
+
+/// The menu is closed. If the widget still has the foreground, pass it on: to the window that was clicked (the menu's
+/// grab took that click, so the window has not been activated by it), else to the one that had it, else to the desktop.
+fn give_foreground_back(widget: HWND, clicked: Option<HWND>) {
+    // SAFETY: plain calls on any handle value
+    unsafe {
+        // someone else has it already (the decorator), or a new menu is up and needs it
+        if GetForegroundWindow() != widget || gtk::grab_get_current().is_some() {
+            return;
+        }
+        let usable = |w: &HWND| {
+            !w.is_null() && *w != widget && IsWindow(*w) != 0 && IsWindowVisible(*w) != 0 && IsIconic(*w) == 0
+        };
+        let to = clicked
+            .filter(usable)
+            .or_else(|| Some(BEFORE_MENU.get()).filter(usable))
+            .unwrap_or_else(|| GetShellWindow());
+        SetForegroundWindow(to);
     }
 }
 

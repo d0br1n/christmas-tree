@@ -29,6 +29,7 @@ public static class Win {
     [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint message, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
     [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
     public static void Click(int x, int y, bool right) {
@@ -194,6 +195,57 @@ try {
     [Windows.Forms.Application]::DoEvents()
     if ([Win]::At($px, $py) -ne $over.Handle) { Fail 'the widget came above the other window with its menu' }
     $over.Close()
+
+    # the widget takes the foreground for its menu, and must not keep it
+    function Pump { foreach ($i in 1..10) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 } }
+    function Front { [Win]::Describe([Win]::GetForegroundWindow()) }
+    function NewForm($x, $title) {
+        $f = New-Object Windows.Forms.Form
+        $f.Text = $title
+        $f.StartPosition = 'Manual'
+        $f.Location = New-Object Drawing.Point $x, ($rect.Top + 300)
+        $f.Size = New-Object Drawing.Size 200, 200
+        $f.Show()
+        [void][Win]::SetWindowPos($f.Handle, [IntPtr](-1), 0, 0, 0, 0, 0x13)
+        [void][Win]::SetWindowPos($f.Handle, [IntPtr](-2), 0, 0, 0, 0, 0x13)
+        Pump
+        $f
+    }
+    # a real click into it, as a user's
+    function Activate($f) {
+        [Win]::Click($f.Left + 100, $f.Top + 100, $false)
+        Pump
+        if ([Win]::GetForegroundWindow() -ne $f.Handle) { Fail "the test window $($f.Text) is not in front: $(Front)" }
+    }
+    function Expect($f, $case) {
+        Pump
+        if ([Win]::Visible($widget.Id) -ne 1) { Fail "${case}: the menu is still open" }
+        if ([Win]::GetForegroundWindow() -ne $f.Handle) { Fail "${case}: the foreground is $(Front), not $($f.Text)" }
+        "foreground after ${case}: $(Front)"
+    }
+    $a = NewForm ($rect.Left + 250) 'window A'
+    $b = NewForm ($rect.Left + 480) 'window B'
+
+    Activate $a; OpenMenu; [Win]::Key(0x1B); Expect $a 'Esc'
+    Activate $a; OpenMenu; [Win]::Click($b.Left + 100, $b.Top + 100, $false); Expect $b 'a click on another window'
+    Activate $a; OpenMenu; [Win]::Click($rect.Left + 60, $rect.Top + 500, $false); Expect $a 'a click on the tree'
+
+    # Decorate...: the decorator comes to the front and stays there
+    Activate $a; OpenMenu
+    [Win]::Key(0x28); [Win]::Key(0x0D)
+    Pump; Start-Sleep 3; Pump
+    $front = [Win]::GetForegroundWindow()
+    if ([Win]::Describe($front) -notmatch 'decorate') { Fail "Decorate...: the foreground is $(Front), not the decorator" }
+    "foreground after Decorate...: $(Front)"
+    [void][Win]::PostMessage($front, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)   # WM_CLOSE
+    Pump
+    if (@([Win]::Large($widget.Id)).Count -ne 1) { Fail 'the decorator did not close' }
+
+    # the window that was in front is gone by the time the menu closes
+    Activate $a; OpenMenu; $a.Close(); [Win]::Key(0x1B); Pump
+    if ([Win]::GetForegroundWindow() -eq $hwnd) { Fail 'the widget kept the foreground after the window before it closed' }
+    "foreground with the earlier window gone: $(Front)"
+    $b.Close()
 
     $second = Start-Process $Bin -PassThru -RedirectStandardError "$tmp\err2" -RedirectStandardOutput "$tmp\out2"
     if (-not $second.WaitForExit(10000)) { $second.Kill(); Fail 'the second launch did not exit' }

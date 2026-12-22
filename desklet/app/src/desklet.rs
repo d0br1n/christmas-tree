@@ -580,7 +580,7 @@ impl DeskletWindow {
         menu.append(&gtk::SeparatorMenuItem::new());
         menu.append(&quit);
         menu.show_all();
-        platform::before_menu(&self.window);
+        platform::before_menu(&self.window, &menu);
         menu.popup_at_pointer(Some(ev));
         *self.menu.borrow_mut() = Some(menu);
     }

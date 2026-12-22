@@ -13,7 +13,7 @@
 //! - `Direct`: a way to put frames on screen without GTK's redraw (MIT-SHM on X11, nothing elsewhere).
 //! - `on_terminate(window, f)`: run `f` on a signal (Linux, macOS) or when the session ends (Windows). A macOS logout is
 //!   not hooked (not tried on a real Mac); the save 0.9 s after each change limits what it could lose.
-//! - `before_menu(window)`, `before_present()`, `release_freed_memory()`.
+//! - `before_menu(window, menu)`, `before_present()`, `release_freed_memory()`.
 //! - `autostart_enabled()`, `set_autostart(on)`: start at login, read from and written to where the system keeps it.
 //! - `add_fonts(files)`: give Pango the panel's embedded font for this process.
 //! - `TITLE_BAR_CSS`: colours for the decorator's title bar where GTK draws it, else empty.

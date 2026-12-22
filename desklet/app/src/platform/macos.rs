@@ -333,7 +333,7 @@ pub fn add_fonts(fonts: &[(&str, &[u8])]) -> io::Result<()> {
 /// GTK makes the menu transient for the widget, which on quartz makes it a child window: that is stacked with its
 /// parent, below every normal window, whatever level it has itself. So once it is up it is taken off the widget again and
 /// put at the menus' level.
-pub fn before_menu(window: &gtk::ApplicationWindow) {
+pub fn before_menu(window: &gtk::ApplicationWindow, _menu: &gtk::Menu) {
     let window = window.clone();
     // runs once `popup_at_pointer`, which follows this call, has shown the menu
     glib::idle_add_local_once(move || {
